@@ -17,7 +17,7 @@ D:\Capstone
 ├── requirements.txt           ← none needed for Phase 1 (Python stdlib only)
 ├── docs\
 │   ├── plan.md                ← 3-week schedule and scope
-│   ├── setup-home-assistant.md← Home Assistant (Docker) on the Ubuntu VM
+│   ├── setup-home-assistant.md← Home Assistant (Docker) on the VM (Kali since Nov 2026)
 │   └── evidence-handling.md   ← how to collect, copy and hash the database
 ├── hometrace\                 ← the tool
 │   ├── hash_evidence.py       ← SHA-256 manifest: create + verify
@@ -26,8 +26,8 @@ D:\Capstone
 ├── scenarios\
 │   ├── README.md              ← what each scenario tests
 │   └── ground_truth_template.csv
-├── evidence\                  ← put acquired copies here (one folder per case)
-├── output\                    ← generated timelines and reports
+├── evidence\                  ← acquired copies, one folder per case (not in git)
+├── output\                    ← generated timelines and reports (not in git)
 └── tests\
     └── make_sample_db.py      ← builds a fake recorder DB to test the tool
 ```
@@ -48,11 +48,11 @@ python hometrace\timeline.py evidence\sample\home-assistant_v2.db `
     --registry evidence\sample\core.entity_registry --out output\sample
 
 # 2. Later, on real evidence from your Home Assistant VM
-python hometrace\hash_evidence.py create evidence\case01
-python hometrace\hash_evidence.py verify evidence\case01
-python hometrace\timeline.py evidence\case01\home-assistant_v2.db `
-    --auth evidence\case01\auth --person evidence\case01\person `
-    --registry evidence\case01\core.entity_registry --out output\case01
+python hometrace\hash_evidence.py create evidence\case01_normal
+python hometrace\hash_evidence.py verify evidence\case01_normal
+python hometrace\timeline.py evidence\case01_normal\home-assistant_v2.db `
+    --auth evidence\case01_normal\auth --person evidence\case01_normal\person `
+    --registry evidence\case01_normal\core.entity_registry --out output\case01_normal
 ```
 
 Open `output\<case>\report.html` in a browser. `timeline.csv` has the same rows
