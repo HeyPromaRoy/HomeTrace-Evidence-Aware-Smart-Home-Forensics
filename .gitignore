@@ -1,0 +1,14 @@
+# local working notes (status log etc.)
+.local/
+
+# real evidence stays out of git: the DB has device names, home network info and the public IP
+evidence/*
+!evidence/README.md
+
+# generated reports, rebuilt from evidence any time
+output/*
+!output/README.md
+
+__pycache__/
+*.pyc
+.venv/
