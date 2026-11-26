@@ -1,0 +1,479 @@
+"""HomeTrace timeline: reconstruct smart-home activity from a Home Assistant
+recorder database and state what the evidence can and cannot show.
+
+The evidence file is never opened directly. The DB (and its -wal/-shm files, if
+present) is copied to a temporary working folder and analysed there, so the
+acquired evidence and its hashes stay unchanged.
+
+Usage:
+    python timeline.py <home-assistant_v2.db> --out <folder>
+        [--auth <.storage/auth>] [--person <.storage/person>]
+        [--registry <.storage/core.entity_registry>]
+        [--tz America/New_York] [--gap-seconds 60] [--include-attribute-updates]
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import hashlib
+import html
+import json
+import shutil
+import sqlite3
+import sys
+import tempfile
+from dataclasses import dataclass, asdict, field
+from datetime import datetime, timezone, timedelta
+from pathlib import Path
+
+# --------------------------------------------------------------------------
+# Database access
+# --------------------------------------------------------------------------
+
+def open_readonly(db_path: Path) -> sqlite3.Connection:
+    """Copy the DB (+ WAL/SHM) to a temp folder and open the copy read-only."""
+    db_path = Path(db_path)
+    if not db_path.is_file():
+        raise SystemExit(f"Database not found: {db_path}")
+    work = Path(tempfile.mkdtemp(prefix="hometrace_"))
+    for suffix in ("", "-wal", "-shm"):
+        src = Path(str(db_path) + suffix)
+        if src.exists():
+            shutil.copy2(src, work / (db_path.name + suffix))
+    copy = work / db_path.name
+    # Open read-write on the *copy* so SQLite can apply the WAL, then use it read-only.
+    con = sqlite3.connect(str(copy))
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA query_only = ON")
+    return con
+
+
+def columns(con: sqlite3.Connection, table: str) -> set[str]:
+    return {r[1] for r in con.execute(f'PRAGMA table_info("{table}")')}
+
+
+def has_table(con: sqlite3.Connection, table: str) -> bool:
+    return con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                       (table,)).fetchone() is not None
+
+
+# --------------------------------------------------------------------------
+# Decoding helpers
+# --------------------------------------------------------------------------
+
+_CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+
+
+def ulid_from_bytes(b: bytes | None) -> str | None:
+    """Home Assistant stores context IDs (ULIDs) as 16 raw bytes."""
+    if not b:
+        return None
+    if len(b) != 16:
+        return b.hex()
+    n = int.from_bytes(b, "big")
+    return "".join(_CROCKFORD[(n >> (5 * i)) & 31] for i in reversed(range(26)))
+
+
+def uuid_hex_from_bytes(b: bytes | None) -> str | None:
+    """User IDs are uuid hex strings stored as 16 raw bytes."""
+    return b.hex() if b else None
+
+
+def to_utc(ts_float, ts_text) -> datetime | None:
+    if ts_float is not None:
+        return datetime.fromtimestamp(float(ts_float), tz=timezone.utc)
+    if ts_text:
+        s = str(ts_text).replace("Z", "+00:00")
+        try:
+            dt = datetime.fromisoformat(s)
+        except ValueError:
+            return None
+        return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+    return None
+
+
+def context_cols(cols: set[str]):
+    """Return a function that reads (context_id, user_id, parent_id) from a row."""
+    if "context_id_bin" in cols:
+        def read(r):
+            cid = ulid_from_bytes(r["context_id_bin"]) or _txt(r, "context_id")
+            uid = uuid_hex_from_bytes(r["context_user_id_bin"]) or _txt(r, "context_user_id")
+            pid = ulid_from_bytes(r["context_parent_id_bin"]) or _txt(r, "context_parent_id")
+            return cid, uid, pid
+    else:
+        def read(r):
+            return _txt(r, "context_id"), _txt(r, "context_user_id"), _txt(r, "context_parent_id")
+    return read
+
+
+def _txt(r, key):
+    try:
+        v = r[key]
+    except (IndexError, KeyError):
+        return None
+    return v or None
+
+
+# --------------------------------------------------------------------------
+# Supporting evidence files
+# --------------------------------------------------------------------------
+
+def load_users(auth: Path | None, person: Path | None) -> dict[str, str]:
+    users: dict[str, str] = {}
+    if auth and auth.exists():
+        data = json.loads(auth.read_text(encoding="utf-8")).get("data", {})
+        for u in data.get("users", []):
+            if u.get("id"):
+                users[u["id"]] = u.get("name") or u["id"]
+    if person and person.exists():
+        data = json.loads(person.read_text(encoding="utf-8")).get("data", {})
+        for p in data.get("items", []):
+            uid = p.get("user_id")
+            if uid:
+                users[uid] = f"{users.get(uid, uid)} (person: {p.get('name')})"
+    return users
+
+
+def load_registry(registry: Path | None) -> set[str]:
+    if not registry or not registry.exists():
+        return set()
+    data = json.loads(registry.read_text(encoding="utf-8")).get("data", {})
+    return {e["entity_id"] for e in data.get("entities", []) if e.get("entity_id")}
+
+
+def sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+# --------------------------------------------------------------------------
+# Model
+# --------------------------------------------------------------------------
+
+@dataclass
+class Row:
+    time_utc: str
+    time_local: str
+    entity_id: str
+    change: str
+    label: str          # user | automation | triggered | unattributed
+    actor: str
+    confidence: str     # observed | inferred | unknown
+    explanation: str
+    source: str         # table + row id
+    context_id: str = ""
+    parent_context_id: str = ""
+    user_id: str = ""
+
+
+@dataclass
+class Finding:
+    kind: str
+    detail: str
+    start_utc: str = ""
+    end_utc: str = ""
+    source: str = ""
+
+
+@dataclass
+class Result:
+    rows: list[Row] = field(default_factory=list)
+    findings: list[Finding] = field(default_factory=list)
+    schema_version: str = "unknown"
+
+
+# --------------------------------------------------------------------------
+# Analysis
+# --------------------------------------------------------------------------
+
+AUTOMATION_EVENTS = {"automation_triggered": "automation", "script_started": "script"}
+
+
+def analyse(con, users: dict[str, str], registry: set[str], tz, gap_seconds: int,
+            include_attr_updates: bool) -> Result:
+    res = Result()
+    if has_table(con, "schema_changes"):
+        r = con.execute("SELECT schema_version FROM schema_changes "
+                        "ORDER BY change_id DESC LIMIT 1").fetchone()
+        if r:
+            res.schema_version = str(r[0])
+
+    def fmt(dt: datetime | None):
+        if not dt:
+            return "", ""
+        return dt.isoformat(timespec="milliseconds"), dt.astimezone(tz).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
+
+    # ---- events: automation contexts and context→user map ----
+    ecols = columns(con, "events")
+    read_ectx = context_cols(ecols)
+    type_join = ("LEFT JOIN event_types et ON et.event_type_id = e.event_type_id"
+                 if "event_type_id" in ecols and has_table(con, "event_types") else "")
+    type_expr = "COALESCE(et.event_type, e.event_type)" if type_join else "e.event_type"
+    data_join = ("LEFT JOIN event_data ed ON ed.data_id = e.data_id"
+                 if "data_id" in ecols and has_table(con, "event_data") else "")
+    data_expr = "COALESCE(ed.shared_data, e.event_data)" if data_join else "e.event_data"
+    tf = "e.time_fired_ts" if "time_fired_ts" in ecols else "NULL"
+    tft = "e.time_fired" if "time_fired" in ecols else "NULL"
+
+    automation_ctx: dict[str, tuple[str, str, int]] = {}
+    ctx_user: dict[str, str] = {}
+    ctx_parent: dict[str, str] = {}
+    for e in con.execute(f"SELECT e.*, {type_expr} AS etype, {data_expr} AS edata, "
+                         f"{tf} AS tf_ts, {tft} AS tf_txt FROM events e {type_join} {data_join}"):
+        cid, uid, pid = read_ectx(e)
+        if cid and uid:
+            ctx_user.setdefault(cid, uid)
+        if cid and pid:
+            ctx_parent.setdefault(cid, pid)
+        kind = AUTOMATION_EVENTS.get(e["etype"])
+        if kind and cid:
+            try:
+                d = json.loads(e["edata"] or "{}")
+            except json.JSONDecodeError:
+                d = {}
+            name = d.get("name") or d.get("entity_id") or kind
+            automation_ctx[cid] = (kind, f"{name} [{d.get('entity_id', '')}]".replace(" []", ""), e["event_id"])
+
+    # ---- states ----
+    scols = columns(con, "states")
+    read_sctx = context_cols(scols)
+    meta_join = ("LEFT JOIN states_meta sm ON sm.metadata_id = s.metadata_id"
+                 if "metadata_id" in scols and has_table(con, "states_meta") else "")
+    ent_expr = "COALESCE(sm.entity_id, s.entity_id)" if meta_join else "s.entity_id"
+    lu = "s.last_updated_ts" if "last_updated_ts" in scols else "NULL"
+    lut = "s.last_updated" if "last_updated" in scols else "NULL"
+    lc = "s.last_changed_ts" if "last_changed_ts" in scols else "NULL"
+    old_join = "LEFT JOIN states o ON o.state_id = s.old_state_id" if "old_state_id" in scols else ""
+    old_expr = "o.state" if old_join else "NULL"
+
+    states = list(con.execute(
+        f"SELECT s.*, {ent_expr} AS ent, {lu} AS lu_ts, {lut} AS lu_txt, {lc} AS lc_ts, "
+        f"{old_expr} AS old_state FROM states s {meta_join} {old_join} ORDER BY lu_ts, s.state_id"))
+
+    for s in states:
+        cid, uid, pid = read_sctx(s)
+        if cid and uid:
+            ctx_user.setdefault(cid, uid)
+        if cid and pid:
+            ctx_parent.setdefault(cid, pid)
+
+    # ---- recorder runs (for restart detection and gaps) ----
+    runs = []
+    bad_close: set[int] = set()
+    if has_table(con, "recorder_runs"):
+        has_ci = "closed_incorrect" in columns(con, "recorder_runs")
+        for r in con.execute("SELECT * FROM recorder_runs ORDER BY start"):
+            runs.append((r["run_id"], to_utc(None, r["start"]), to_utc(None, r["end"])))
+            # HA backfills "end" with the next run's start after a crash, so end alone isn't enough
+            if has_ci and r["closed_incorrect"]:
+                bad_close.add(r["run_id"])
+    run_starts = [st for _, st, _ in runs if st]
+
+    def near_start(dt: datetime) -> bool:
+        return any(timedelta(0) <= dt - st <= timedelta(seconds=30) for st in run_starts)
+
+    seen_entities: set[str] = set()
+    for s in states:
+        ent = s["ent"] or "(unknown entity)"
+        seen_entities.add(ent)
+        new, old = s["state"], s["old_state"]
+        attr_only = old is not None and old == new
+        if attr_only and not include_attr_updates:
+            continue
+        dt = to_utc(s["lu_ts"], s["lu_txt"])
+        t_utc, t_local = fmt(dt)
+        cid, uid, pid = read_sctx(s)
+        change = f"{old} → {new}" if old is not None else f"(no previous record) → {new}"
+
+        if uid:
+            label, conf = "user", "observed"
+            actor = users.get(uid, f"user id {uid}")
+            expl = ("Record carries a user ID. This identifies the logged-in account, "
+                    "not the physical person using it.")
+        elif cid in automation_ctx:
+            kind, name, ev_id = automation_ctx[cid]
+            label, conf, actor = "automation", "observed", name
+            expl = f"Same context as {kind} event (events.event_id={ev_id})."
+            chain_user = ctx_user.get(pid) if pid else None
+            if chain_user:
+                expl += (f" The {kind} was triggered by an action in a context belonging to "
+                         f"account '{users.get(chain_user, chain_user)}' (inferred chain).")
+        elif pid:
+            label, conf = "triggered", "inferred"
+            pu = ctx_user.get(pid)
+            actor = f"chain from {users.get(pu, pu)}" if pu else "chain (origin unknown)"
+            expl = "Record has a parent context but no matching automation/script event."
+        else:
+            label, conf, actor = "unattributed", "unknown", "device / integration / unknown"
+            expl = "No user ID and no parent context: the cause cannot be determined from this record."
+            if old is None and dt and near_start(dt):
+                expl += " First record shortly after a recorder start: likely a restored state, not an action."
+
+        if attr_only:
+            expl = "Attribute-only update (state unchanged). " + expl
+
+        res.rows.append(Row(t_utc, t_local, ent, change, label, actor, conf, expl,
+                            f"states.state_id={s['state_id']}", cid or "", pid or "", uid or ""))
+
+    # ---- findings: recorder gaps ----
+    for i, (rid, st, en) in enumerate(runs):
+        nxt = runs[i + 1] if i + 1 < len(runs) else None
+        if rid in bad_close:
+            res.findings.append(Finding(
+                "unclean shutdown",
+                f"Recorder run {rid} is marked closed_incorrect: Home Assistant did not shut down "
+                "cleanly (crash, killed container or VM power-off). The recorded end time was "
+                "filled in afterwards, so the last minutes before it may be missing.",
+                fmt(st)[0], fmt(en)[0], f"recorder_runs.run_id={rid}"))
+        elif en is None and nxt:
+            res.findings.append(Finding(
+                "unclean shutdown",
+                f"Recorder run {rid} has no end time but a later run exists: Home Assistant "
+                "probably stopped unexpectedly. Activity between the last record of this run "
+                "and the next start is unknown.",
+                fmt(st)[0], fmt(nxt[1])[0], f"recorder_runs.run_id={rid}"))
+        if en and nxt and nxt[1] and (nxt[1] - en).total_seconds() > gap_seconds:
+            mins = (nxt[1] - en).total_seconds() / 60
+            res.findings.append(Finding(
+                "recorder gap",
+                f"Recorder not running for {mins:.1f} min. Any activity in this window was not recorded.",
+                fmt(en)[0], fmt(nxt[1])[0],
+                f"recorder_runs.run_id={rid}→{nxt[0]}"))
+        if en is None and nxt is None:
+            # last run still open: DB was copied while HA was running, or stop never got flushed
+            res.findings.append(Finding(
+                "open recorder run",
+                f"Last recorder run {rid} has no end time. Either the database was acquired while "
+                "Home Assistant was running, or the shutdown was not written before the copy.",
+                fmt(st)[0], "", f"recorder_runs.run_id={rid}"))
+
+    # ---- findings: entities with no records ----
+    known_to_recorder: set[str] = set()
+    if has_table(con, "states_meta"):
+        for r in con.execute("SELECT entity_id FROM states_meta"):
+            known_to_recorder.add(r[0])
+            if r[0] not in seen_entities:
+                res.findings.append(Finding(
+                    "no records", f"{r[0]} is known to the recorder but has no state rows "
+                    "(purged, or never changed).", source="states_meta"))
+    for ent in sorted(registry - seen_entities - known_to_recorder):
+        res.findings.append(Finding(
+            "not recorded",
+            f"{ent} exists in the entity registry but has no recorder records. "
+            "It may be excluded from the recorder: its activity is invisible to this analysis.",
+            source="core.entity_registry"))
+
+    # ---- findings: shared accounts (same account, multiple behaviours) ----
+    per_user: dict[str, int] = {}
+    for r in res.rows:
+        if r.label == "user":
+            per_user[r.actor] = per_user.get(r.actor, 0) + 1
+    for actor, n in per_user.items():
+        res.findings.append(Finding(
+            "account attribution",
+            f"{n} action(s) attributed to account '{actor}'. If this login is shared, the "
+            "records cannot distinguish which person performed each action."))
+    return res
+
+
+# --------------------------------------------------------------------------
+# Output
+# --------------------------------------------------------------------------
+
+def write_outputs(res: Result, out: Path, db: Path, db_hash: str, tzname: str):
+    out.mkdir(parents=True, exist_ok=True)
+    with (out / "timeline.csv").open("w", newline="", encoding="utf-8-sig") as f:
+        w = csv.DictWriter(f, fieldnames=list(asdict(res.rows[0]).keys()) if res.rows
+                           else [k for k in Row.__dataclass_fields__])
+        w.writeheader()
+        for r in res.rows:
+            w.writerow(asdict(r))
+    (out / "findings.json").write_text(json.dumps(
+        {"evidence": str(db), "sha256": db_hash, "schema_version": res.schema_version,
+         "findings": [asdict(x) for x in res.findings]}, indent=2), encoding="utf-8")
+
+    counts = {k: sum(1 for r in res.rows if r.label == k)
+              for k in ("user", "automation", "triggered", "unattributed")}
+    e = html.escape
+    rows_html = "\n".join(
+        f"<tr class='{r.label}'><td>{e(r.time_local)}</td><td>{e(r.entity_id)}</td>"
+        f"<td>{e(r.change)}</td><td><b>{r.label}</b></td><td>{e(r.actor)}</td>"
+        f"<td>{r.confidence}</td><td>{e(r.explanation)}</td><td><code>{e(r.source)}</code></td></tr>"
+        for r in res.rows)
+    find_html = "\n".join(
+        f"<tr><td><b>{e(f.kind)}</b></td><td>{e(f.detail)}</td><td>{e(f.start_utc)}</td>"
+        f"<td>{e(f.end_utc)}</td><td><code>{e(f.source)}</code></td></tr>" for f in res.findings) \
+        or "<tr><td colspan=5>None</td></tr>"
+    generated = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    page = f"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>HomeTrace report</title>
+<style>
+body{{font-family:Segoe UI,Arial,sans-serif;margin:2rem;color:#222}}
+table{{border-collapse:collapse;width:100%;font-size:13px;margin-bottom:2rem}}
+th,td{{border:1px solid #ccc;padding:4px 6px;text-align:left;vertical-align:top}}
+th{{background:#f2f2f2}} code{{font-size:12px}}
+tr.user td:nth-child(4){{color:#1f5fa8}} tr.automation td:nth-child(4){{color:#2d7a3a}}
+tr.triggered td:nth-child(4){{color:#9a6a00}} tr.unattributed td:nth-child(4){{color:#a33}}
+.meta td{{border:none;padding:2px 12px 2px 0}}
+</style></head><body>
+<h1>HomeTrace report</h1>
+<table class="meta">
+<tr><td>Evidence</td><td><code>{e(str(db))}</code></td></tr>
+<tr><td>SHA-256</td><td><code>{db_hash}</code></td></tr>
+<tr><td>Recorder schema</td><td>{e(res.schema_version)}</td></tr>
+<tr><td>Times shown in</td><td>{e(tzname)} (UTC kept in timeline.csv)</td></tr>
+<tr><td>Generated (UTC)</td><td>{generated}</td></tr>
+</table>
+<h2>Summary</h2>
+<p>{len(res.rows)} state changes: {counts['user']} user, {counts['automation']} automation,
+{counts['triggered']} triggered (inferred), {counts['unattributed']} unattributed.
+{len(res.findings)} findings.</p>
+<h2>Findings and limitations</h2>
+<table><tr><th>Kind</th><th>Detail</th><th>Start (UTC)</th><th>End (UTC)</th><th>Source</th></tr>
+{find_html}</table>
+<h2>Timeline</h2>
+<table><tr><th>Time</th><th>Entity</th><th>Change</th><th>Label</th><th>Actor</th>
+<th>Confidence</th><th>Explanation</th><th>Source record</th></tr>
+{rows_html}</table>
+</body></html>"""
+    (out / "report.html").write_text(page, encoding="utf-8")
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("db", type=Path)
+    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--auth", type=Path)
+    ap.add_argument("--person", type=Path)
+    ap.add_argument("--registry", type=Path)
+    ap.add_argument("--tz", default="America/New_York")
+    ap.add_argument("--gap-seconds", type=int, default=60)
+    ap.add_argument("--include-attribute-updates", action="store_true")
+    a = ap.parse_args()
+
+    try:
+        from zoneinfo import ZoneInfo
+        tz, tzname = ZoneInfo(a.tz), a.tz
+    except Exception:
+        tz, tzname = timezone.utc, "UTC"
+        print(f"Warning: timezone '{a.tz}' unavailable (on Windows run: pip install tzdata). Using UTC.")
+
+    db_hash = sha256(a.db)
+    con = open_readonly(a.db)
+    res = analyse(con, load_users(a.auth, a.person), load_registry(a.registry), tz,
+                  a.gap_seconds, a.include_attribute_updates)
+    write_outputs(res, a.out, a.db, db_hash, tzname)
+    print(f"Evidence SHA-256: {db_hash}")
+    print(f"Schema version:   {res.schema_version}")
+    print(f"State changes:    {len(res.rows)}")
+    for k in ("user", "automation", "triggered", "unattributed"):
+        print(f"  {k:<13} {sum(1 for r in res.rows if r.label == k)}")
+    print(f"Findings:         {len(res.findings)}")
+    print(f"Report:           {a.out / 'report.html'}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

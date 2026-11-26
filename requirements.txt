@@ -1,0 +1,5 @@
+# Phase 1 uses only the Python standard library (sqlite3, hashlib, csv, json, html).
+# Python 3.10 or newer.
+#
+# Windows only: install timezone data so local times display correctly:
+#   pip install tzdata
