@@ -58,6 +58,18 @@ python hometrace\timeline.py evidence\case01_normal\home-assistant_v2.db `
 Open `output\<case>\report.html` in a browser. `timeline.csv` has the same rows
 for analysis in Excel.
 
+Real homes are noisy (the router speed sensors alone were two thirds of the
+baseline). To narrow the timeline, add any of these to the `timeline.py` command:
+
+```powershell
+--exclude-domain sensor                 # hide a whole domain (repeatable)
+--exclude-entity "sensor.verizon_*"     # hide an entity or pattern (repeatable)
+--since "2026-11-27 16:00" --until "2026-11-27 17:00"   # local time, in --tz
+```
+
+Filters only hide rows. Attribution still uses every record, and the report
+lists the filters and how many rows they hid.
+
 ## How attribution works
 
 | Evidence in the record | HomeTrace label | Confidence |

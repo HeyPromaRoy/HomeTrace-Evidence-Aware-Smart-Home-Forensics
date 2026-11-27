@@ -1,0 +1,9 @@
+case_id,step,local_time,actual_person,logged_in_account,method,entity_id,action,expected_label,notes
+case01_normal,1,2026-11-27 16:16:12.708,"Claude (script, for Proma)",analyst,REST API,automation.night_lock,on,user:analyst,Night Lock time set to 16:25:00 then enabled
+case01_normal,2,2026-11-27 16:17:12.739,"Claude (script, for Proma)",analyst,REST API,input_boolean.front_door_lock,on,user:analyst,lock door before residents arrive
+case01_normal,3,2026-11-27 16:18:12.800,"Claude (script, for Proma)",analyst,REST API,input_number.thermostat_setpoint,68,user:analyst,baseline setpoint
+case01_normal,4,2026-11-27 16:19:12.827,"Claude (script, for Proma)",resident_a,REST API,input_boolean.front_door_lock,off,user:resident_a,unlock door
+case01_normal,5,2026-11-27 16:19:12.927,(automation),,automation,input_boolean.living_room_light,on,automation:Arrival Light,triggered by step 4; HA last_changed 2026-11-27T21:19:09.273007+00:00
+case01_normal,6,2026-11-27 16:20:12.929,"Claude (script, for Proma)",resident_b,REST API,input_number.thermostat_setpoint,72,user:resident_b,change thermostat
+case01_normal,7,2026-11-27 16:21:12.953,"Claude (script, for Proma)",analyst,REST API,input_boolean.living_room_light,off,user:analyst,service call as analyst (stands in for Developer tools)
+case01_normal,8,2026-11-27 16:25:03.916,(automation),,automation,input_boolean.front_door_lock,on,automation:Night Lock,time trigger 16:25:00; HA last_changed 2026-11-27T21:25:00.284635+00:00

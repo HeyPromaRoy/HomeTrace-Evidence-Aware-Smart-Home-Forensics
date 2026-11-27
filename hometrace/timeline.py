@@ -10,11 +10,17 @@ Usage:
         [--auth <.storage/auth>] [--person <.storage/person>]
         [--registry <.storage/core.entity_registry>]
         [--tz America/New_York] [--gap-seconds 60] [--include-attribute-updates]
+        [--exclude-domain sensor] [--exclude-entity 'sensor.verizon_*']
+        [--since '2026-11-27 16:00'] [--until '2026-11-27 17:00']
+
+Filters only hide timeline rows. Attribution still uses every record, and the
+report lists the filters and how many rows they hid.
 """
 from __future__ import annotations
 
 import argparse
 import csv
+import fnmatch
 import hashlib
 import html
 import json
@@ -183,6 +189,43 @@ class Result:
     rows: list[Row] = field(default_factory=list)
     findings: list[Finding] = field(default_factory=list)
     schema_version: str = "unknown"
+    hidden: int = 0
+    filters: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Filters:
+    domains: set[str] = field(default_factory=set)
+    entities: list[str] = field(default_factory=list)   # exact ids or fnmatch patterns
+    since: datetime | None = None
+    until: datetime | None = None
+
+    def excludes_entity(self, ent: str) -> bool:
+        return ent.split(".", 1)[0] in self.domains or any(fnmatch.fnmatchcase(ent, p) for p in self.entities)
+
+    def in_window(self, dt: datetime | None) -> bool:
+        if dt is None:
+            return self.since is None and self.until is None
+        return (self.since is None or dt >= self.since) and (self.until is None or dt <= self.until)
+
+    def overlaps(self, start: datetime | None, end: datetime | None) -> bool:
+        if self.since and end and end < self.since:
+            return False
+        if self.until and start and start > self.until:
+            return False
+        return True
+
+    def describe(self, tz) -> list[str]:
+        out = []
+        if self.domains:
+            out.append("excluded domains: " + ", ".join(sorted(self.domains)))
+        if self.entities:
+            out.append("excluded entities: " + ", ".join(self.entities))
+        if self.since:
+            out.append(f"since {self.since.astimezone(tz):%Y-%m-%d %H:%M:%S %Z}")
+        if self.until:
+            out.append(f"until {self.until.astimezone(tz):%Y-%m-%d %H:%M:%S %Z}")
+        return out
 
 
 # --------------------------------------------------------------------------
@@ -193,8 +236,9 @@ AUTOMATION_EVENTS = {"automation_triggered": "automation", "script_started": "sc
 
 
 def analyse(con, users: dict[str, str], registry: set[str], tz, gap_seconds: int,
-            include_attr_updates: bool) -> Result:
-    res = Result()
+            include_attr_updates: bool, flt: Filters | None = None) -> Result:
+    flt = flt or Filters()
+    res = Result(filters=flt.describe(tz))
     if has_table(con, "schema_changes"):
         r = con.execute("SELECT schema_version FROM schema_changes "
                         "ORDER BY change_id DESC LIMIT 1").fetchone()
@@ -284,6 +328,9 @@ def analyse(con, users: dict[str, str], registry: set[str], tz, gap_seconds: int
         if attr_only and not include_attr_updates:
             continue
         dt = to_utc(s["lu_ts"], s["lu_txt"])
+        if flt.excludes_entity(ent) or not flt.in_window(dt):
+            res.hidden += 1
+            continue
         t_utc, t_local = fmt(dt)
         cid, uid, pid = read_sctx(s)
         change = f"{old} → {new}" if old is not None else f"(no previous record) → {new}"
@@ -321,28 +368,29 @@ def analyse(con, users: dict[str, str], registry: set[str], tz, gap_seconds: int
     # ---- findings: recorder gaps ----
     for i, (rid, st, en) in enumerate(runs):
         nxt = runs[i + 1] if i + 1 < len(runs) else None
-        if rid in bad_close:
+        if rid in bad_close and flt.overlaps(st, en):
             res.findings.append(Finding(
                 "unclean shutdown",
                 f"Recorder run {rid} is marked closed_incorrect: Home Assistant did not shut down "
                 "cleanly (crash, killed container or VM power-off). The recorded end time was "
                 "filled in afterwards, so the last minutes before it may be missing.",
                 fmt(st)[0], fmt(en)[0], f"recorder_runs.run_id={rid}"))
-        elif en is None and nxt:
+        elif en is None and nxt and flt.overlaps(st, nxt[1]):
             res.findings.append(Finding(
                 "unclean shutdown",
                 f"Recorder run {rid} has no end time but a later run exists: Home Assistant "
                 "probably stopped unexpectedly. Activity between the last record of this run "
                 "and the next start is unknown.",
                 fmt(st)[0], fmt(nxt[1])[0], f"recorder_runs.run_id={rid}"))
-        if en and nxt and nxt[1] and (nxt[1] - en).total_seconds() > gap_seconds:
+        if (en and nxt and nxt[1] and (nxt[1] - en).total_seconds() > gap_seconds
+                and flt.overlaps(en, nxt[1])):
             mins = (nxt[1] - en).total_seconds() / 60
             res.findings.append(Finding(
                 "recorder gap",
                 f"Recorder not running for {mins:.1f} min. Any activity in this window was not recorded.",
                 fmt(en)[0], fmt(nxt[1])[0],
                 f"recorder_runs.run_id={rid}→{nxt[0]}"))
-        if en is None and nxt is None:
+        if en is None and nxt is None and flt.overlaps(st, None):
             # last run still open: DB was copied while HA was running, or stop never got flushed
             res.findings.append(Finding(
                 "open recorder run",
@@ -355,11 +403,11 @@ def analyse(con, users: dict[str, str], registry: set[str], tz, gap_seconds: int
     if has_table(con, "states_meta"):
         for r in con.execute("SELECT entity_id FROM states_meta"):
             known_to_recorder.add(r[0])
-            if r[0] not in seen_entities:
+            if r[0] not in seen_entities and not flt.excludes_entity(r[0]):
                 res.findings.append(Finding(
                     "no records", f"{r[0]} is known to the recorder but has no state rows "
                     "(purged, or never changed).", source="states_meta"))
-    for ent in sorted(registry - seen_entities - known_to_recorder):
+    for ent in sorted(e for e in registry - seen_entities - known_to_recorder if not flt.excludes_entity(e)):
         res.findings.append(Finding(
             "not recorded",
             f"{ent} exists in the entity registry but has no recorder records. "
@@ -393,6 +441,7 @@ def write_outputs(res: Result, out: Path, db: Path, db_hash: str, tzname: str):
             w.writerow(asdict(r))
     (out / "findings.json").write_text(json.dumps(
         {"evidence": str(db), "sha256": db_hash, "schema_version": res.schema_version,
+         "filters": res.filters, "rows_hidden_by_filters": res.hidden,
          "findings": [asdict(x) for x in res.findings]}, indent=2), encoding="utf-8")
 
     counts = {k: sum(1 for r in res.rows if r.label == k)
@@ -425,6 +474,7 @@ tr.triggered td:nth-child(4){{color:#9a6a00}} tr.unattributed td:nth-child(4){{c
 <tr><td>Recorder schema</td><td>{e(res.schema_version)}</td></tr>
 <tr><td>Times shown in</td><td>{e(tzname)} (UTC kept in timeline.csv)</td></tr>
 <tr><td>Generated (UTC)</td><td>{generated}</td></tr>
+<tr><td>Filters</td><td>{e("; ".join(res.filters)) or "none"}{f" ({res.hidden} state changes hidden)" if res.filters else ""}</td></tr>
 </table>
 <h2>Summary</h2>
 <p>{len(res.rows)} state changes: {counts['user']} user, {counts['automation']} automation,
@@ -451,6 +501,12 @@ def main() -> int:
     ap.add_argument("--tz", default="America/New_York")
     ap.add_argument("--gap-seconds", type=int, default=60)
     ap.add_argument("--include-attribute-updates", action="store_true")
+    ap.add_argument("--exclude-domain", action="append", default=[], metavar="DOMAIN",
+                    help="hide a domain, e.g. sensor (repeatable)")
+    ap.add_argument("--exclude-entity", action="append", default=[], metavar="PATTERN",
+                    help="hide an entity id or pattern, e.g. 'sensor.verizon_*' (repeatable)")
+    ap.add_argument("--since", help="local time, e.g. '2026-11-27 16:00' (in --tz)")
+    ap.add_argument("--until", help="local time, e.g. '2026-11-27 17:00' (in --tz)")
     a = ap.parse_args()
 
     try:
@@ -460,13 +516,27 @@ def main() -> int:
         tz, tzname = timezone.utc, "UTC"
         print(f"Warning: timezone '{a.tz}' unavailable (on Windows run: pip install tzdata). Using UTC.")
 
+    def local_dt(text):
+        if not text:
+            return None
+        try:
+            dt = datetime.fromisoformat(text)
+        except ValueError:
+            raise SystemExit(f"Can't read time '{text}'. Use e.g. '2026-11-27 16:00:00'.")
+        return dt if dt.tzinfo else dt.replace(tzinfo=tz)
+
+    flt = Filters({d.strip().rstrip(".") for d in a.exclude_domain}, a.exclude_entity,
+                  local_dt(a.since), local_dt(a.until))
+
     db_hash = sha256(a.db)
     con = open_readonly(a.db)
     res = analyse(con, load_users(a.auth, a.person), load_registry(a.registry), tz,
-                  a.gap_seconds, a.include_attribute_updates)
+                  a.gap_seconds, a.include_attribute_updates, flt)
     write_outputs(res, a.out, a.db, db_hash, tzname)
     print(f"Evidence SHA-256: {db_hash}")
     print(f"Schema version:   {res.schema_version}")
+    if res.filters:
+        print(f"Filters:          {'; '.join(res.filters)} ({res.hidden} hidden)")
     print(f"State changes:    {len(res.rows)}")
     for k in ("user", "automation", "triggered", "unattributed"):
         print(f"  {k:<13} {sum(1 for r in res.rows if r.label == k)}")
