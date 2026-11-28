@@ -17,15 +17,17 @@ D:\Capstone
 ├── requirements.txt           ← none needed for Phase 1 (Python stdlib only)
 ├── docs\
 │   ├── plan.md                ← 3-week schedule and scope
-│   ├── setup-home-assistant.md← Home Assistant (Docker) on the VM (Kali since Nov 2026)
-│   └── evidence-handling.md   ← how to collect, copy and hash the database
+│   ├── setup-home-assistant.md← the Kali VM testbed: HA container, accounts, helpers, automations
+│   └── evidence-handling.md   ← how to stop HA, copy, transfer and hash the evidence
 ├── hometrace\                 ← the tool
-│   ├── hash_evidence.py       ← SHA-256 manifest: create + verify
+│   ├── hash_evidence.py       ← SHA-256 manifest: create + verify (+ check against source_hashes.txt)
 │   ├── inspect_schema.py      ← prints the tables/columns of a recorder DB
-│   └── timeline.py            ← parser, attribution, gap detection, report
+│   ├── timeline.py            ← parser, attribution, gap detection, report
+│   └── score.py               ← compares a timeline with the ground truth
 ├── scenarios\
 │   ├── README.md              ← what each scenario tests
-│   └── ground_truth_template.csv
+│   ├── ground_truth_template.csv
+│   └── case01_normal_ground_truth.csv
 ├── evidence\                  ← acquired copies, one folder per case (not in git)
 ├── output\                    ← generated timelines and reports (not in git)
 └── tests\
@@ -47,13 +49,21 @@ python hometrace\timeline.py evidence\sample\home-assistant_v2.db `
     --auth evidence\sample\auth --person evidence\sample\person `
     --registry evidence\sample\core.entity_registry --out output\sample
 
-# 2. Later, on real evidence from your Home Assistant VM
+# 2. On real evidence acquired from the Kali VM (docs\evidence-handling.md)
 python hometrace\hash_evidence.py create evidence\case01_normal
 python hometrace\hash_evidence.py verify evidence\case01_normal
 python hometrace\timeline.py evidence\case01_normal\home-assistant_v2.db `
     --auth evidence\case01_normal\auth --person evidence\case01_normal\person `
-    --registry evidence\case01_normal\core.entity_registry --out output\case01_normal
+    --registry evidence\case01_normal\core.entity_registry `
+    --since "2026-11-27 16:15:30" --until "2026-11-27 16:26:00" --out output\case01_normal
+
+# 3. Score the timeline against the ground truth
+python hometrace\score.py output\case01_normal\timeline.csv `
+    scenarios\case01_normal_ground_truth.csv --out output\case01_normal\score.csv
 ```
+
+`score.py` grades each ground-truth step as correct, misattributed, unknown or
+missed. Use `--clock-offset` if the VM clock differs from the PC clock.
 
 Open `output\<case>\report.html` in a browser. `timeline.csv` has the same rows
 for analysis in Excel.

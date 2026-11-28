@@ -20,9 +20,9 @@
 | Dates | Work | Done when |
 |---|---|---|
 | Nov 21–24 | Install Home Assistant VM, create 2 users + 2 automations | HA dashboard reachable, both users can log in |
-| Nov 25–27 | Run Scenario 1, acquire + hash evidence | `evidence\case01` has DB + manifest, ground truth filled in |
-| Nov 28–Dec 1 | Run tool on case01, fix parser for any schema surprises | Timeline matches ground truth for Scenario 1 |
-| Dec 2–4 | Run Scenarios 2 and 3 | case02, case03 acquired, timelines generated |
+| Nov 25–27 | Run Scenario 1, acquire + hash evidence | `evidence\case01_normal` has DB + manifest, ground truth filled in |
+| Nov 28–Dec 1 | Run tool on case01_normal, fix parser for any schema surprises | Timeline matches ground truth for Scenario 1 |
+| Dec 2–4 | Run Scenarios 2 and 3 | case02_shared, case03_gaps acquired, timelines generated |
 | Dec 5–7 | Compare against ground truth, count results | Results table: correct / misattributed / unknown |
 | Dec 8–9 | Write report, make slides | Draft complete |
 | Dec 10–11 | Buffer, final check, submit | Submitted |

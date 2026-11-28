@@ -1,7 +1,9 @@
 """HomeTrace evidence hashing.
 
 Create a SHA-256 manifest for every file in a case folder, or verify that the
-files still match an existing manifest.
+files still match an existing manifest. If the folder holds source_hashes.txt
+(sha256sum output from the acquisition host), both actions also check the files
+against it.
 
 Usage:
     python hash_evidence.py create <case_folder> [--examiner NAME]
@@ -17,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 MANIFEST = "manifest.sha256.json"
+SOURCE = "source_hashes.txt"
 SKIP = {MANIFEST, "notes.md"}
 
 
@@ -30,6 +33,30 @@ def sha256_file(path: Path) -> str:
 
 def evidence_files(case: Path) -> list[Path]:
     return sorted(p for p in case.rglob("*") if p.is_file() and p.name not in SKIP)
+
+
+def check_source(case: Path, digests: dict[str, str]) -> bool:
+    """Compare against the sha256sum list made at acquisition. True if all match."""
+    src = case / SOURCE
+    if not src.exists():
+        return True
+    ok = True
+    listed = 0
+    for line in src.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        h, _, name = line.strip().partition(" ")
+        name = name.strip().lstrip("*")   # sha256sum marks binary mode with '*'
+        listed += 1
+        got = digests.get(name)
+        if got is None:
+            print(f"SOURCE    {name}: listed in {SOURCE} but not in the case folder")
+            ok = False
+        elif got != h.strip().lower():
+            print(f"SOURCE    {name}: does NOT match {SOURCE}")
+            ok = False
+    print(f"Source check: {listed} file(s) in {SOURCE}, " + ("all match" if ok else "MISMATCH"))
+    return ok
 
 
 def create(case: Path, examiner: str) -> int:
@@ -58,7 +85,7 @@ def create(case: Path, examiner: str) -> int:
     manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     print(f"\nManifest written: {manifest_path}")
     print(f"Manifest SHA-256: {sha256_file(manifest_path)}  (record this in your notes)")
-    return 0
+    return 0 if check_source(case, {e["file"]: e["sha256"] for e in entries}) else 2
 
 
 def verify(case: Path) -> int:
@@ -69,6 +96,7 @@ def verify(case: Path) -> int:
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     ok = True
     listed = set()
+    digests: dict[str, str] = {}
     for e in manifest["files"]:
         listed.add(e["file"])
         p = case / e["file"]
@@ -77,6 +105,7 @@ def verify(case: Path) -> int:
             ok = False
             continue
         actual = sha256_file(p)
+        digests[e["file"]] = actual
         if actual == e["sha256"]:
             print(f"OK        {e['file']}")
         else:
@@ -87,6 +116,7 @@ def verify(case: Path) -> int:
         if rel not in listed:
             print(f"NEW FILE  {rel} (not in manifest)")
             ok = False
+    ok = check_source(case, digests) and ok
     print("\nResult:", "ALL FILES VERIFIED" if ok else "VERIFICATION FAILED")
     return 0 if ok else 2
 
