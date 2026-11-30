@@ -8,7 +8,7 @@ acquired evidence and its hashes stay unchanged.
 Usage:
     python timeline.py <home-assistant_v2.db> --out <folder>
         [--auth <.storage/auth>] [--person <.storage/person>]
-        [--registry <.storage/core.entity_registry>]
+        [--registry <.storage/core.entity_registry>] [--config <configuration.yaml>]
         [--tz America/New_York] [--gap-seconds 60] [--include-attribute-updates]
         [--exclude-domain sensor] [--exclude-entity 'sensor.verizon_*']
         [--since '2026-11-27 16:00'] [--until '2026-11-27 17:00']
@@ -163,6 +163,60 @@ def load_registry(registry: Path | None) -> Registry:
     return reg
 
 
+def load_recorder_filters(config: Path | None) -> dict[str, dict[str, list[str]]]:
+    """Read recorder include/exclude lists from configuration.yaml.
+
+    Only the plain layout HA's docs use is understood (block or [inline] lists,
+    no !include for the recorder section). Stdlib has no YAML parser."""
+    out: dict[str, dict[str, list[str]]] = {}
+    if not config or not config.exists():
+        return out
+    lines = config.read_text(encoding="utf-8").splitlines()
+    in_rec, section, key = False, None, None
+    for raw in lines:
+        line = raw.split("#", 1)[0].rstrip()
+        if not line.strip():
+            continue
+        indent = len(line) - len(line.lstrip())
+        text = line.strip()
+        if indent == 0:
+            in_rec = text.startswith("recorder:")
+            section = key = None
+            continue
+        if not in_rec:
+            continue
+        if text in ("exclude:", "include:"):
+            section, key = text[:-1], None
+            out.setdefault(section, {})
+            continue
+        if section and text.endswith(":") and text[:-1] in ("entities", "domains", "entity_globs", "event_types"):
+            key = text[:-1]
+            out[section].setdefault(key, [])
+            continue
+        if section and ":" in text and text.split(":", 1)[0] in ("entities", "domains", "entity_globs", "event_types"):
+            k, v = (x.strip() for x in text.split(":", 1))
+            out[section].setdefault(k, []).extend(x.strip().strip("'\"") for x in v.strip("[]").split(",") if x.strip())
+            key = None
+            continue
+        if section and key and text.startswith("- "):
+            out[section][key].append(text[2:].strip().strip("'\""))
+            continue
+        if section and not text.startswith("- ") and indent <= 2:
+            section = key = None   # another recorder option (purge_keep_days etc.)
+    return out
+
+
+def excluded_by(filters: dict[str, dict[str, list[str]]], ent: str) -> str | None:
+    ex = filters.get("exclude", {})
+    if ent in ex.get("entities", []):
+        return "exclude: entities"
+    if ent.split(".", 1)[0] in ex.get("domains", []):
+        return "exclude: domains"
+    if any(fnmatch.fnmatchcase(ent, g) for g in ex.get("entity_globs", [])):
+        return "exclude: entity_globs"
+    return None
+
+
 def sha256(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
@@ -183,7 +237,8 @@ class Row:
     change: str
     label: str          # user | automation | triggered | unattributed
     actor: str
-    confidence: str     # observed | inferred | unknown
+    confidence: str     # high | medium | low
+    basis: str          # observed | inferred | unknown
     explanation: str
     source: str         # table + row id
     context_id: str = ""
@@ -253,8 +308,10 @@ AUTOMATION_EVENTS = {"automation_triggered": "automation", "script_started": "sc
 
 
 def analyse(con, users: dict[str, str], registry: Registry, tz, gap_seconds: int,
-            include_attr_updates: bool, flt: Filters | None = None) -> Result:
+            include_attr_updates: bool, flt: Filters | None = None,
+            rec_filters: dict | None = None) -> Result:
     flt = flt or Filters()
+    rec_filters = rec_filters or {}
     registry = registry or Registry()
     res = Result(filters=flt.describe(tz))
     if has_table(con, "schema_changes"):
@@ -371,9 +428,13 @@ def analyse(con, users: dict[str, str], registry: Registry, tz, gap_seconds: int
             fmt(last)[0], fmt(boundary)[0], f"recorder_runs.run_id={rid}"))
 
     seen_entities: set[str] = set()
+    last_seen: dict[str, datetime] = {}
     for s in states:
         ent = s["ent"] or "(unknown entity)"
         seen_entities.add(ent)
+        st_dt = to_utc(s["lu_ts"], s["lu_txt"])
+        if st_dt and (ent not in last_seen or st_dt > last_seen[ent]):
+            last_seen[ent] = st_dt
         new, old = s["state"], s["old_state"]
         attr_only = old is not None and old == new
         if attr_only and not include_attr_updates:
@@ -386,26 +447,35 @@ def analyse(con, users: dict[str, str], registry: Registry, tz, gap_seconds: int
         cid, uid, pid = read_sctx(s)
         change = f"{old} → {new}" if old is not None else f"(no previous record) → {new}"
 
+        # confidence is about the label/actor on this row:
+        #   high   = the record itself names the account, or shares its context with an automation event
+        #   medium = actor reached only by following a parent context to a known user
+        #   low    = no actor can be shown from the records
         if uid:
-            label, conf = "user", "observed"
+            label, basis, conf = "user", "observed", "high"
             actor = users.get(uid, f"user id {uid}")
             expl = ("Record carries a user ID. This identifies the logged-in account, "
                     "not the physical person using it.")
+            if uid not in users:
+                expl += " The ID is not in the supplied auth/person files, so the account name is unknown."
         elif cid in automation_ctx:
             kind, name, ev_id = automation_ctx[cid]
-            label, conf, actor = "automation", "observed", name
+            label, basis, conf, actor = "automation", "observed", "high", name
             expl = f"Same context as {kind} event (events.event_id={ev_id})."
             chain_user = ctx_user.get(pid) if pid else None
             if chain_user:
                 expl += (f" The {kind} was triggered by an action in a context belonging to "
-                         f"account '{users.get(chain_user, chain_user)}' (inferred chain).")
+                         f"account '{users.get(chain_user, chain_user)}' (inferred chain, medium confidence).")
         elif pid:
-            label, conf = "triggered", "inferred"
+            label, basis = "triggered", "inferred"
             pu = ctx_user.get(pid)
-            actor = f"chain from {users.get(pu, pu)}" if pu else "chain (origin unknown)"
+            if pu:
+                conf, actor = "medium", f"chain from {users.get(pu, pu)}"
+            else:
+                conf, actor = "low", "chain (origin unknown)"
             expl = "Record has a parent context but no matching automation/script event."
         else:
-            label, conf, actor = "unattributed", "unknown", "device / integration / unknown"
+            label, basis, conf, actor = "unattributed", "unknown", "low", "device / integration / unknown"
             expl = "No user ID and no parent context: the cause cannot be determined from this record."
             if old is None and dt and near_start(dt):
                 expl += " First record shortly after a recorder start: likely a restored state, not an action."
@@ -413,7 +483,7 @@ def analyse(con, users: dict[str, str], registry: Registry, tz, gap_seconds: int
         if attr_only:
             expl = "Attribute-only update (state unchanged). " + expl
 
-        res.rows.append(Row(t_utc, t_local, ent, change, label, actor, conf, expl,
+        res.rows.append(Row(t_utc, t_local, ent, change, label, actor, conf, basis, expl,
                             f"states.state_id={s['state_id']}", cid or "", pid or "", uid or ""))
 
     # ---- findings: recorder gaps ----
@@ -484,6 +554,40 @@ def analyse(con, users: dict[str, str], registry: Registry, tz, gap_seconds: int
             source="core.entity_registry"))
         res.disabled_entities = disabled
 
+    # ---- findings: recorder include/exclude settings in configuration.yaml ----
+    if rec_filters:
+        ex = rec_filters.get("exclude", {})
+        candidates = set(ex.get("entities", [])) | registry.entities | seen_entities
+        for ent in sorted(candidates):
+            how = excluded_by(rec_filters, ent)
+            if not how or flt.excludes_entity(ent):
+                continue
+            last = last_seen.get(ent)
+            res.findings.append(Finding(
+                "excluded from recorder",
+                f"{ent} is excluded from the recorder in configuration.yaml ({how}). Its changes "
+                "are not written to the database, so actions on it are invisible to this analysis. "
+                + (f"Last record in the DB: {fmt(last)[1]} local, before the exclusion took effect."
+                   if last else "It has no records at all."),
+                fmt(last)[0] if last else "", "", "configuration.yaml"))
+        if ex.get("event_types"):
+            res.findings.append(Finding(
+                "excluded from recorder",
+                "Event types excluded from the recorder: " + ", ".join(ex["event_types"]) +
+                ". Attribution that relies on these events is not possible.", source="configuration.yaml"))
+        inc = rec_filters.get("include", {})
+        if any(inc.values()):
+            res.findings.append(Finding(
+                "recorder include list",
+                "configuration.yaml has a recorder include list (" +
+                "; ".join(f"{k}: {', '.join(v)}" for k, v in inc.items() if v) +
+                "). Anything not listed is not recorded.", source="configuration.yaml"))
+        res.findings.append(Finding(
+            "configuration",
+            "Recorder include/exclude settings are read from the acquired configuration.yaml. "
+            "They show the setting at acquisition time; an earlier or later setting can differ.",
+            source="configuration.yaml"))
+
     # ---- findings: shared accounts (same account, multiple behaviours) ----
     per_user: dict[str, int] = {}
     for r in res.rows:
@@ -517,11 +621,13 @@ def write_outputs(res: Result, out: Path, db: Path, db_hash: str, tzname: str):
 
     counts = {k: sum(1 for r in res.rows if r.label == k)
               for k in ("user", "automation", "triggered", "unattributed")}
+    conf = {k: sum(1 for r in res.rows if r.confidence == k) for k in ("high", "medium", "low")}
     e = html.escape
     rows_html = "\n".join(
         f"<tr class='{r.label}'><td>{e(r.time_local)}</td><td>{e(r.entity_id)}</td>"
         f"<td>{e(r.change)}</td><td><b>{r.label}</b></td><td>{e(r.actor)}</td>"
-        f"<td>{r.confidence}</td><td>{e(r.explanation)}</td><td><code>{e(r.source)}</code></td></tr>"
+        f"<td class='c-{r.confidence}'>{r.confidence}</td><td>{e(r.explanation)}</td>"
+        f"<td><code>{e(r.source)}</code></td></tr>"
         for r in res.rows)
     find_html = "\n".join(
         f"<tr><td><b>{e(f.kind)}</b></td><td>{e(f.detail)}</td><td>{e(f.start_utc)}</td>"
@@ -537,6 +643,7 @@ th{{background:#f2f2f2}} code{{font-size:12px}}
 tr.user td:nth-child(4){{color:#1f5fa8}} tr.automation td:nth-child(4){{color:#2d7a3a}}
 tr.triggered td:nth-child(4){{color:#9a6a00}} tr.unattributed td:nth-child(4){{color:#a33}}
 .meta td{{border:none;padding:2px 12px 2px 0}}
+td.c-high{{color:#1f5fa8}} td.c-medium{{color:#9a6a00}} td.c-low{{color:#a33}}
 </style></head><body>
 <h1>HomeTrace report</h1>
 <table class="meta">
@@ -550,7 +657,11 @@ tr.triggered td:nth-child(4){{color:#9a6a00}} tr.unattributed td:nth-child(4){{c
 <h2>Summary</h2>
 <p>{len(res.rows)} state changes: {counts['user']} user, {counts['automation']} automation,
 {counts['triggered']} triggered (inferred), {counts['unattributed']} unattributed.
+Confidence: {conf['high']} high, {conf['medium']} medium, {conf['low']} low.
 {len(res.findings)} findings.</p>
+<p><small>Confidence: <b>high</b> = the record names the account, or shares its context with an
+automation/script event; <b>medium</b> = actor found only by following a parent context;
+<b>low</b> = no actor can be shown. An account is a login, not a person.</small></p>
 <h2>Findings and limitations</h2>
 <table><tr><th>Kind</th><th>Detail</th><th>Start (UTC)</th><th>End (UTC)</th><th>Source</th></tr>
 {find_html}</table>
@@ -569,6 +680,7 @@ def main() -> int:
     ap.add_argument("--auth", type=Path)
     ap.add_argument("--person", type=Path)
     ap.add_argument("--registry", type=Path)
+    ap.add_argument("--config", type=Path, help="acquired configuration.yaml (recorder exclude/include)")
     ap.add_argument("--tz", default="America/New_York")
     ap.add_argument("--gap-seconds", type=int, default=60)
     ap.add_argument("--include-attribute-updates", action="store_true")
@@ -602,7 +714,7 @@ def main() -> int:
     db_hash = sha256(a.db)
     con = open_readonly(a.db)
     res = analyse(con, load_users(a.auth, a.person), load_registry(a.registry), tz,
-                  a.gap_seconds, a.include_attribute_updates, flt)
+                  a.gap_seconds, a.include_attribute_updates, flt, load_recorder_filters(a.config))
     write_outputs(res, a.out, a.db, db_hash, tzname)
     print(f"Evidence SHA-256: {db_hash}")
     print(f"Schema version:   {res.schema_version}")
@@ -611,6 +723,8 @@ def main() -> int:
     print(f"State changes:    {len(res.rows)}")
     for k in ("user", "automation", "triggered", "unattributed"):
         print(f"  {k:<13} {sum(1 for r in res.rows if r.label == k)}")
+    print("Confidence:       " + ", ".join(
+        f"{sum(1 for r in res.rows if r.confidence == k)} {k}" for k in ("high", "medium", "low")))
     print(f"Findings:         {len(res.findings)}")
     print(f"Report:           {a.out / 'report.html'}")
     return 0

@@ -120,6 +120,7 @@ def main() -> int:
     state("input_boolean.living_room_light", "on", t(10) + timedelta(seconds=1), c2, parent=c1)
     # resident_b changes thermostat
     c3 = ulid(t(20))
+    event("call_service", t(20), c3, {"domain": "input_number", "service": "set_value"}, user="resident_b")
     state("input_number.thermostat_setpoint", "72.0", t(20), c3, user="resident_b")
     # attribute-only update (should be hidden by default)
     state("input_number.thermostat_setpoint", "72.0", t(21), ulid(t(21)))

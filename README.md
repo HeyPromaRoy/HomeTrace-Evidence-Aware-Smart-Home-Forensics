@@ -22,16 +22,21 @@ D:\Capstone
 ├── hometrace\                 ← the tool
 │   ├── hash_evidence.py       ← SHA-256 manifest: create + verify (+ check against source_hashes.txt)
 │   ├── inspect_schema.py      ← prints the tables/columns of a recorder DB
-│   ├── timeline.py            ← parser, attribution, gap detection, report
-│   └── score.py               ← compares a timeline with the ground truth
+│   ├── timeline.py            ← parser, attribution + confidence, gap detection, report
+│   ├── score.py               ← compares a timeline with the ground truth
+│   ├── sessions.py            ← login sessions (.storage/auth) and failed logins (log)
+│   └── tamper.py              ← consistency checks for edited/deleted records
 ├── scenarios\
-│   ├── README.md              ← what each scenario tests
+│   ├── README.md              ← what each scenario tests, step by step
+│   ├── log_steps.py           ← stamps step times into a ground-truth sheet during a run
 │   ├── ground_truth_template.csv
-│   └── case01_normal_ground_truth.csv
+│   └── caseNN_<scenario>_ground_truth.csv
 ├── evidence\                  ← acquired copies, one folder per case (not in git)
 ├── output\                    ← generated timelines and reports (not in git)
 └── tests\
-    └── make_sample_db.py      ← builds a fake recorder DB to test the tool
+    ├── make_sample_db.py      ← builds a fake recorder DB to test the tool
+    └── tamper_test.py         ← labelled tampered copies + which ones tamper.py catches
+                                 (copies go to tests\tamper\, not in git)
 ```
 
 ## Quick start (Windows, PowerShell)
@@ -55,11 +60,22 @@ python hometrace\hash_evidence.py verify evidence\case01_normal
 python hometrace\timeline.py evidence\case01_normal\home-assistant_v2.db `
     --auth evidence\case01_normal\auth --person evidence\case01_normal\person `
     --registry evidence\case01_normal\core.entity_registry `
+    --config evidence\case01_normal\configuration.yaml `
     --since "2026-11-27 16:15:30" --until "2026-11-27 16:26:00" --out output\case01_normal
 
 # 3. Score the timeline against the ground truth
 python hometrace\score.py output\case01_normal\timeline.csv `
     scenarios\case01_normal_ground_truth.csv --out output\case01_normal\score.csv
+
+# 4. Sessions and failed logins (secrets in auth are never written out)
+python hometrace\sessions.py --auth evidence\case01_normal\auth `
+    --person evidence\case01_normal\person --log evidence\case01_normal\home-assistant.log `
+    --timeline output\case01_normal\timeline.csv --out output\case01_normal\sessions
+
+# 5. Tamper checks on the DB, and the tamper test on labelled copies
+python hometrace\tamper.py evidence\case01_normal\home-assistant_v2.db --out output\case01_normal\tamper.json
+python tests\tamper_test.py evidence\case01_normal\home-assistant_v2.db `
+    scenarios\case01_normal_ground_truth.csv tests\tamper
 ```
 
 `score.py` grades each ground-truth step as correct, misattributed, unknown or
@@ -82,12 +98,25 @@ lists the filters and how many rows they hid.
 
 ## How attribution works
 
-| Evidence in the record | HomeTrace label | Confidence |
-|---|---|---|
-| `context_user_id` is set | **user** (account named) | Observed: the *account* is known, not the *person* |
-| Context matches an `automation_triggered` / `script_started` event | **automation** (name) | Observed |
-| `context_parent_id` set, no matching automation | **triggered** (chain) | Inferred |
-| None of the above | **unattributed** (device, integration or unknown) | Unknown |
+| Evidence in the record | HomeTrace label | Confidence | Basis |
+|---|---|---|---|
+| `context_user_id` is set | **user** (account named) | high | Observed: the *account* is known, not the *person* |
+| Context matches an `automation_triggered` / `script_started` event | **automation** (name) | high | Observed |
+| `context_parent_id` set, parent context has a user | **triggered** (chain from that user) | medium | Inferred |
+| `context_parent_id` set, origin unknown | **triggered** (chain) | low | Inferred |
+| None of the above | **unattributed** (device, integration or unknown) | low | Unknown |
 
-Gaps are flagged when the recorder was not running (between recorder runs)
-or when an entity has no records for longer than a threshold.
+Gaps are flagged when the recorder was not running (between recorder runs),
+when a crashed run went silent before its backfilled end, when an entity exists
+but has no records, and when `configuration.yaml` excludes an entity (`--config`).
+
+## Tamper checks
+
+`tamper.py` looks for signs that rows were deleted, edited or inserted: missing
+IDs, broken `old_state_id` chains, times running backwards, record times that
+don't match the time inside their context ID, user IDs with no matching event,
+`last_changed` that disagrees with the value, and missing 5-minute statistics
+heartbeats (a warning only, since host sleep does the same). On case01, 9 of 12
+labelled edits are caught, 1 more is warned about, and the clean copy has no
+false alarms. Changing a value, or changing the user on both the state and its
+event, is not caught.

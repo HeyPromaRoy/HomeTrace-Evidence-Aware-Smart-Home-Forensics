@@ -9,6 +9,9 @@ evidence/*
 output/*
 !output/README.md
 
+# tampered copies of real case DBs, rebuilt by tests/tamper_test.py
+tests/tamper/
+
 __pycache__/
 *.pyc
 .venv/
