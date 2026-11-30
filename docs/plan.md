@@ -29,8 +29,14 @@ up from Phase 2: confidence levels, login/session data, tamper detection.
 | Nov 21–27 | Testbed on Kali VM, 3 accounts, 4 helpers, 2 automations | Done |
 | Nov 26 | case00_baseline acquired, hashed, notes | Done (baseline, not scored) |
 | Nov 27 | Scenario 1 run, acquired, timeline, scoring | case01_normal: 8/8 correct |
+| Nov 30 | Tool fixes (silent stretch before crashes, disabled entities grouped) | Done |
+| Nov 30 | Pulled ahead: confidence levels, `sessions.py`, `tamper.py` + `tests/tamper_test.py`, recorder exclusions from `configuration.yaml`, gap / not-recorded scoring, step logger, case02/case03 sheets, talk draft | Done; case01 still 8/8 (all high), tamper test 9/12 caught + 1 warned, clean copy no false alarms |
 
 ## Schedule from Nov 30
+
+Rows for Nov 30, Dec 1, Dec 5, Dec 6 and the talk draft were finished on Nov 30.
+What's left: Scenarios 2 and 3 at the VM, then scoring them and filling in the
+results table and talk numbers.
 
 | Date | Work | Who | Done when |
 |---|---|---|---|
