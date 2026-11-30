@@ -19,6 +19,7 @@ report lists the filters and how many rows they hid.
 from __future__ import annotations
 
 import argparse
+import bisect
 import csv
 import fnmatch
 import hashlib
@@ -140,11 +141,26 @@ def load_users(auth: Path | None, person: Path | None) -> dict[str, str]:
     return users
 
 
-def load_registry(registry: Path | None) -> set[str]:
+@dataclass
+class Registry:
+    entities: set[str] = field(default_factory=set)
+    disabled: dict[str, str] = field(default_factory=dict)   # entity_id -> disabled_by
+
+
+def load_registry(registry: Path | None) -> Registry:
+    reg = Registry()
     if not registry or not registry.exists():
-        return set()
+        return reg
     data = json.loads(registry.read_text(encoding="utf-8")).get("data", {})
-    return {e["entity_id"] for e in data.get("entities", []) if e.get("entity_id")}
+    for e in data.get("entities", []):
+        ent = e.get("entity_id")
+        if not ent:
+            continue
+        reg.entities.add(ent)
+        # disabled entities never write states, so "no records" is expected for them
+        if e.get("disabled_by"):
+            reg.disabled[ent] = e["disabled_by"]
+    return reg
 
 
 def sha256(path: Path) -> str:
@@ -191,6 +207,7 @@ class Result:
     schema_version: str = "unknown"
     hidden: int = 0
     filters: list[str] = field(default_factory=list)
+    disabled_entities: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -235,9 +252,10 @@ class Filters:
 AUTOMATION_EVENTS = {"automation_triggered": "automation", "script_started": "script"}
 
 
-def analyse(con, users: dict[str, str], registry: set[str], tz, gap_seconds: int,
+def analyse(con, users: dict[str, str], registry: Registry, tz, gap_seconds: int,
             include_attr_updates: bool, flt: Filters | None = None) -> Result:
     flt = flt or Filters()
+    registry = registry or Registry()
     res = Result(filters=flt.describe(tz))
     if has_table(con, "schema_changes"):
         r = con.execute("SELECT schema_version FROM schema_changes "
@@ -265,8 +283,12 @@ def analyse(con, users: dict[str, str], registry: set[str], tz, gap_seconds: int
     automation_ctx: dict[str, tuple[str, str, int]] = {}
     ctx_user: dict[str, str] = {}
     ctx_parent: dict[str, str] = {}
+    record_times: list[datetime] = []   # every state/event time, for crashed-run end checks
     for e in con.execute(f"SELECT e.*, {type_expr} AS etype, {data_expr} AS edata, "
                          f"{tf} AS tf_ts, {tft} AS tf_txt FROM events e {type_join} {data_join}"):
+        et = to_utc(e["tf_ts"], e["tf_txt"])
+        if et:
+            record_times.append(et)
         cid, uid, pid = read_ectx(e)
         if cid and uid:
             ctx_user.setdefault(cid, uid)
@@ -298,6 +320,9 @@ def analyse(con, users: dict[str, str], registry: set[str], tz, gap_seconds: int
         f"{old_expr} AS old_state FROM states s {meta_join} {old_join} ORDER BY lu_ts, s.state_id"))
 
     for s in states:
+        st_dt = to_utc(s["lu_ts"], s["lu_txt"])
+        if st_dt:
+            record_times.append(st_dt)
         cid, uid, pid = read_sctx(s)
         if cid and uid:
             ctx_user.setdefault(cid, uid)
@@ -315,9 +340,35 @@ def analyse(con, users: dict[str, str], registry: set[str], tz, gap_seconds: int
             if has_ci and r["closed_incorrect"]:
                 bad_close.add(r["run_id"])
     run_starts = [st for _, st, _ in runs if st]
+    record_times.sort()
 
     def near_start(dt: datetime) -> bool:
         return any(timedelta(0) <= dt - st <= timedelta(seconds=30) for st in run_starts)
+
+    def last_record(start: datetime | None, before: datetime | None) -> datetime | None:
+        # last state/event time in [start, before); the next run's restored states fall after it
+        if start is None or before is None:
+            return None
+        i = bisect.bisect_left(record_times, before)
+        if i and record_times[i - 1] >= start:
+            return record_times[i - 1]
+        return None
+
+    def silent_tail(rid, st, boundary):
+        """After a crash HA backfills the run's end, which hides how long it was really silent."""
+        last = last_record(st, boundary)
+        if last is None or (boundary - last).total_seconds() <= gap_seconds:
+            return
+        if not flt.overlaps(last, boundary):
+            return
+        mins = (boundary - last).total_seconds() / 60
+        res.findings.append(Finding(
+            "possible gap",
+            f"Recorder run {rid} did not close cleanly. Its last record is at "
+            f"{fmt(last)[1]} local, {mins:.1f} min before the next run started. Home Assistant "
+            "was either down or silent in this window; the records cannot tell which. Activity "
+            "here may be missing.",
+            fmt(last)[0], fmt(boundary)[0], f"recorder_runs.run_id={rid}"))
 
     seen_entities: set[str] = set()
     for s in states:
@@ -375,6 +426,7 @@ def analyse(con, users: dict[str, str], registry: set[str], tz, gap_seconds: int
                 "cleanly (crash, killed container or VM power-off). The recorded end time was "
                 "filled in afterwards, so the last minutes before it may be missing.",
                 fmt(st)[0], fmt(en)[0], f"recorder_runs.run_id={rid}"))
+            silent_tail(rid, st, nxt[1] if nxt and nxt[1] else en)
         elif en is None and nxt and flt.overlaps(st, nxt[1]):
             res.findings.append(Finding(
                 "unclean shutdown",
@@ -382,6 +434,7 @@ def analyse(con, users: dict[str, str], registry: set[str], tz, gap_seconds: int
                 "probably stopped unexpectedly. Activity between the last record of this run "
                 "and the next start is unknown.",
                 fmt(st)[0], fmt(nxt[1])[0], f"recorder_runs.run_id={rid}"))
+            silent_tail(rid, st, nxt[1])
         if (en and nxt and nxt[1] and (nxt[1] - en).total_seconds() > gap_seconds
                 and flt.overlaps(en, nxt[1])):
             mins = (nxt[1] - en).total_seconds() / 60
@@ -407,12 +460,29 @@ def analyse(con, users: dict[str, str], registry: set[str], tz, gap_seconds: int
                 res.findings.append(Finding(
                     "no records", f"{r[0]} is known to the recorder but has no state rows "
                     "(purged, or never changed).", source="states_meta"))
-    for ent in sorted(e for e in registry - seen_entities - known_to_recorder if not flt.excludes_entity(e)):
+    unrecorded = sorted(e for e in registry.entities - seen_entities - known_to_recorder
+                        if not flt.excludes_entity(e))
+    disabled = [e for e in unrecorded if e in registry.disabled]
+    for ent in unrecorded:
+        if ent in registry.disabled:
+            continue
         res.findings.append(Finding(
             "not recorded",
             f"{ent} exists in the entity registry but has no recorder records. "
             "It may be excluded from the recorder: its activity is invisible to this analysis.",
             source="core.entity_registry"))
+    if disabled:
+        by: dict[str, int] = {}
+        for ent in disabled:
+            by[registry.disabled[ent]] = by.get(registry.disabled[ent], 0) + 1
+        how = ", ".join(f"{n} by {k}" for k, n in sorted(by.items()))
+        res.findings.append(Finding(
+            "disabled entities",
+            f"{len(disabled)} registry entities have no records because they are disabled "
+            f"({how}). Disabled entities do not record by design, so they are not listed one "
+            "by one. Full list in findings.json under disabled_entities.",
+            source="core.entity_registry"))
+        res.disabled_entities = disabled
 
     # ---- findings: shared accounts (same account, multiple behaviours) ----
     per_user: dict[str, int] = {}
@@ -442,7 +512,8 @@ def write_outputs(res: Result, out: Path, db: Path, db_hash: str, tzname: str):
     (out / "findings.json").write_text(json.dumps(
         {"evidence": str(db), "sha256": db_hash, "schema_version": res.schema_version,
          "filters": res.filters, "rows_hidden_by_filters": res.hidden,
-         "findings": [asdict(x) for x in res.findings]}, indent=2), encoding="utf-8")
+         "findings": [asdict(x) for x in res.findings],
+         "disabled_entities": res.disabled_entities}, indent=2), encoding="utf-8")
 
     counts = {k: sum(1 for r in res.rows if r.label == k)
               for k in ("user", "automation", "triggered", "unattributed")}
