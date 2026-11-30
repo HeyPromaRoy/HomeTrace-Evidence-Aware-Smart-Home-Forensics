@@ -52,9 +52,9 @@ results table and talk numbers.
 | Wed Dec 9 – Thu Dec 10 | Rehearse with a timer; report outline | Proma | Talk is exactly 2 min |
 | **Fri Dec 11** | **Present in class** | Proma | Done |
 | Sat Dec 12 – Mon Dec 14 | Write the report; final hash verify; final commit; export PDF | Proma + Claude | PDF ready by Dec 14 |
-| Final exam day (Dec 15–21) | Submit report PDF | Proma | Submitted |
+| **Fri Dec 18** (final exam day) | Submit report PDF | Proma | Submitted |
 
-The report target is Dec 14 because the exam could fall as early as Dec 15.
+The report target stays Dec 14, which leaves Dec 15–17 as a buffer.
 
 ## Fallback rules
 

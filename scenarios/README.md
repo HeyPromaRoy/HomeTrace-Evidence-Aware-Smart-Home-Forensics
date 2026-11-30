@@ -28,8 +28,10 @@ Run through the REST API with one token per account. Scored 8/8 correct.
 
 ## Scenario 2: shared account (case02_shared)
 
-Two people (or two devices, if no second person is available) both log in as
-`resident_a`. HomeTrace should give every action to `resident_a`, and should not
+Two household members share the `resident_a` login. Proma plays both roles:
+Person 1 on the PC browser, Person 2 on the phone. The database only sees the
+account and the login session, never who holds the device, so one person on two
+devices gives the same records as two people. Say so in the report. HomeTrace should give every action to `resident_a`, and should not
 be able to say which person or device did which. That limitation is the main
 finding. The session data in `.storage/auth` shows how far it can be narrowed.
 
