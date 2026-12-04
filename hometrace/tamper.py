@@ -253,7 +253,7 @@ def check(con) -> Report:
     for e in events:
         if e["context_id_bin"]:
             ev_ctx.setdefault(e["context_id_bin"], []).append(e)
-    no_ev, wrong = [], []
+    no_ev, wrong, assist = [], [], []
     for s in states:
         uid = s["context_user_id_bin"]
         if not uid:
@@ -261,7 +261,8 @@ def check(con) -> Report:
         evs = ev_ctx.get(s["context_id_bin"])
         label = f"state_id={s['state_id']} ({ent(s)}) {s['state']} by user {uid.hex()[:8]}…"
         if not evs:
-            no_ev.append(label)
+            # Assist goes through the conversation API, not call_service (case02, 00:07:01)
+            (assist if ent(s).startswith("conversation.") else no_ev).append(label)
         elif all(e["context_user_id_bin"] != uid for e in evs):
             others = {e["context_user_id_bin"].hex()[:8] + "…" for e in evs if e["context_user_id_bin"]}
             wrong.append(label + f", event says {', '.join(sorted(others)) or 'no user'}")
@@ -269,6 +270,9 @@ def check(con) -> Report:
         rep.add("FLAG", "user context", "States carry a user ID, but no event shares their context. "
                 "A user action in Home Assistant always logs a call_service event first, so the "
                 "row or its user ID was likely inserted.", no_ev)
+    if assist:
+        rep.add("info", "user context", "Assist was used: conversation entities record the user "
+                "but no call_service event, which is normal.", assist)
     if wrong:
         rep.add("FLAG", "user context", "The state's user ID differs from the user on the event in "
                 "the same context: the user ID on one of them was changed.", wrong)

@@ -1,9 +1,9 @@
 case_id,step,local_time,actual_person,logged_in_account,method,entity_id,action,expected_label,notes
-case02_shared,1,,"Proma (as Person 1, PC)",resident_a,dashboard (Windows browser),input_boolean.garage_door,on,user:resident_a,open garage
-case02_shared,2,,"Proma (as Person 2, phone)",resident_a,dashboard (phone browser),input_number.thermostat_setpoint,70,user:resident_a,set thermostat 70
-case02_shared,3,,"Proma (as Person 1, PC)",resident_a,dashboard (Windows browser),input_boolean.front_door_lock,off,user:resident_a,unlock door
-case02_shared,4,,(automation),,automation,input_boolean.living_room_light,on,automation:Arrival Light,triggered by step 3
-case02_shared,5,,"Proma (as Person 2, phone)",resident_a,dashboard (phone browser),input_boolean.living_room_light,off,user:resident_a,turn light off
-case02_shared,6,,"Proma (as Person 2, phone)",resident_a,dashboard (phone browser),input_boolean.garage_door,off,user:resident_a,close garage
-case02_shared,7,,"Proma (as Person 1, PC)",resident_a,dashboard (Windows browser),input_boolean.front_door_lock,on,user:resident_a,lock door
-case02_shared,8,,"Proma (as Person 1, PC)",resident_b,dashboard (Windows private window),input_number.thermostat_setpoint,66,user:resident_b,control: a different account
+case02_shared,1,2026-12-04 00:33:41.391,"Proma (as Person 1, PC)",resident_a,dashboard (Windows browser),input_boolean.garage_door,on,user:resident_a,open garage; Enter pressed late (DB record 00:32:45 HA clock)
+case02_shared,2,,"Proma (as Person 2, phone)",resident_a,dashboard (phone browser),input_number.thermostat_setpoint,70,not performed,set thermostat 70; could not open the thermostat control on the phone. Enter was pressed without skip at 01:04:05.838; that stamp was removed
+case02_shared,3,2026-12-04 01:06:20.747,"Proma (as Person 1, PC)",resident_a,dashboard (Windows browser),input_boolean.front_door_lock,off,user:resident_a,unlock door; Arrival Light did not fire because resident_a had switched the automation off at 01:01:04 (unplanned)
+case02_shared,4,,(automation),,automation,input_boolean.living_room_light,on,not performed,Arrival Light was off at step 3. resident_a ran it by hand at 01:07:25 (HA clock) but the light was already on since analyst's setup test at 00:08:28 so nothing changed
+case02_shared,5,2026-12-04 01:23:15.236,"Proma (as Person 2, phone)",resident_a,dashboard (phone browser),input_boolean.living_room_light,off,user:resident_a,turn light off
+case02_shared,6,,"Proma (as Person 2, phone)",resident_a,dashboard (phone browser),input_boolean.garage_door,off,not performed,close garage; garage was already off: resident_a turned it off from the phone at 01:01:26 (HA clock) while looking for the thermostat. Skipped in the logger
+case02_shared,7,2026-12-04 01:27:32.705,"Proma (as Person 1, PC)",resident_a,dashboard (Windows browser),input_boolean.front_door_lock,on,user:resident_a,lock door
+case02_shared,8,2026-12-04 01:30:03.951,"Proma (as Person 1, PC)",resident_b,dashboard (Windows private window),input_number.thermostat_setpoint,66,user:resident_b,control: a different account; Enter pressed late (DB record 01:29:14 HA clock)

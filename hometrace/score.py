@@ -7,7 +7,9 @@ entity and new state within --tolerance seconds, then graded:
     unknown        found, but only unattributed or inferred (triggered)
     missed         no matching row in the timeline
 
-Two special expected_label values (case03):
+Special expected_label values:
+    not performed  the planned step never happened during the run (case02). Listed
+                   in the output but not scored; say why in the notes column.
     not recorded   the entity is excluded from the recorder. Correct when no row
                    matches and findings.json lists the entity as not recorded.
     gap:start / gap:end
@@ -140,6 +142,10 @@ def main() -> int:
         exp = g["expected_label"].strip().lower()
         if exp.startswith("gap:"):
             continue
+        if exp == "not performed":
+            results.append({**g, "outcome": "not performed", "detail": "planned step did not "
+                            "happen during the run (see notes)", **blank})
+            continue
         gt_t = parse_time(g["local_time"])
         best, best_d = None, None
         for i, r in enumerate(rows):
@@ -185,7 +191,9 @@ def main() -> int:
               f"(Δ {x['delta_s'] or '-'} s)")
     counts = {k: sum(1 for x in results if x["outcome"] == k)
               for k in ("correct", "misattributed", "unknown", "missed")}
-    print(f"\n{len(results)} steps: " + ", ".join(f"{v} {k}" for k, v in counts.items()))
+    skipped = sum(1 for x in results if x["outcome"] == "not performed")
+    print(f"\n{len(results) - skipped} steps: " + ", ".join(f"{v} {k}" for k, v in counts.items())
+          + (f"  ({skipped} planned step(s) not performed, not scored)" if skipped else ""))
     if extra:
         print(f"\n{len(extra)} other change(s) on scenario entities, not in the ground truth:")
         for r in extra:
