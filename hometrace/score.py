@@ -16,6 +16,13 @@ Special expected_label values:
                    Home Assistant was stopped / started at local_time. Correct when
                    findings.json has a recorder gap whose ends fall within
                    --gap-tolerance of both times.
+    no record      the action should leave no state row at all (API read, or a
+                   change made while the recorder was disabled). Correct when no
+                   row matches.
+    unattributed   a physical button on a real device. Correct when the matching
+                   row is labelled unattributed.
+    manual         listed but not scored; checked by hand and written up in the
+                   case notes (e.g. recorder.disable / enable calls).
 
 Usage:
     python score.py <timeline.csv> <ground_truth.csv> [--tolerance 10]
@@ -72,6 +79,11 @@ def grade(expected: str, row: dict) -> tuple[str, str]:
     kind, _, who = expected.partition(":")
     kind, who = kind.strip().lower(), who.strip().lower()
     label = row["label"]
+    if kind == "unattributed":
+        # physical button presses (case04): the right answer is "nobody in HA did this"
+        if label == "unattributed":
+            return "correct", f"unattributed ({row['actor']})"
+        return "misattributed", f"expected unattributed, timeline says {label} ({row['actor']})"
     if label in ("unattributed", "triggered"):
         return "unknown", f"timeline says {label} ({row['actor']})"
     if label != kind:
@@ -146,6 +158,10 @@ def main() -> int:
             results.append({**g, "outcome": "not performed", "detail": "planned step did not "
                             "happen during the run (see notes)", **blank})
             continue
+        if exp == "manual":
+            results.append({**g, "outcome": "manual", "detail": "not scored, checked by hand "
+                            "(see notes)", **blank})
+            continue
         gt_t = parse_time(g["local_time"])
         best, best_d = None, None
         for i, r in enumerate(rows):
@@ -168,6 +184,17 @@ def main() -> int:
                 results.append({**g, "outcome": "unknown", "detail": "no record, but the entity is not "
                                 "reported as not recorded (pass --registry and --config to timeline.py)",
                                 **blank})
+            continue
+        if exp == "no record":
+            if best is None:
+                results.append({**g, "outcome": "correct", "detail": "no state row, as expected", **blank})
+            else:
+                used.add(best)
+                r = rows[best]
+                results.append({**g, "outcome": "misattributed", "detail": "expected no record, "
+                                f"timeline has one ({r['label']}, {r['actor']})",
+                                "timeline_time": r["time_local"], "delta_s": "",
+                                "confidence": r.get("confidence", ""), "source": r["source"]})
             continue
         if best is None:
             results.append({**g, "outcome": "missed", "detail": "no matching row", **blank})
@@ -192,8 +219,11 @@ def main() -> int:
     counts = {k: sum(1 for x in results if x["outcome"] == k)
               for k in ("correct", "misattributed", "unknown", "missed")}
     skipped = sum(1 for x in results if x["outcome"] == "not performed")
-    print(f"\n{len(results) - skipped} steps: " + ", ".join(f"{v} {k}" for k, v in counts.items())
-          + (f"  ({skipped} planned step(s) not performed, not scored)" if skipped else ""))
+    manual = sum(1 for x in results if x["outcome"] == "manual")
+    print(f"\n{len(results) - skipped - manual} steps: "
+          + ", ".join(f"{v} {k}" for k, v in counts.items())
+          + (f"  ({skipped} planned step(s) not performed, not scored)" if skipped else "")
+          + (f"  ({manual} step(s) checked by hand, not scored)" if manual else ""))
     if extra:
         print(f"\n{len(extra)} other change(s) on scenario entities, not in the ground truth:")
         for r in extra:

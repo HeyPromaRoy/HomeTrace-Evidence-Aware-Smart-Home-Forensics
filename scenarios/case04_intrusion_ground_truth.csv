@@ -1,0 +1,14 @@
+case_id,step,local_time,actual_person,logged_in_account,method,entity_id,action,expected_label,notes
+case04_intrusion,1,,Proma (resident),resident_b,dashboard (phone Chrome),input_boolean.living_room_light,on,user:resident_b,normal use from resident_b's own phone
+case04_intrusion,2,,Proma (resident),resident_b,dashboard (phone Chrome),input_boolean.living_room_light,off,user:resident_b,normal use from resident_b's own phone
+case04_intrusion,3,,Proma (attacker),resident_b,REST API (Windows PowerShell; stolen token),(none),read states,no record,recon: list every device; a read leaves no state row
+case04_intrusion,4,,Proma (attacker),resident_b,REST API (Windows PowerShell; stolen token),input_boolean.front_door_lock,off,user:resident_b,unlock the front door
+case04_intrusion,5,,(automation),,automation,input_boolean.living_room_light,on,automation:Arrival Light,triggered by step 4
+case04_intrusion,6,,Proma (attacker),resident_b,REST API (Windows PowerShell; stolen token),media_player.living_room_living_room_roku_tv,on,user:resident_b,real Roku TV on; if the TV stays off type skip; if HA shows another state (e.g. idle) fix action afterwards
+case04_intrusion,7,,Proma (attacker),resident_b,REST API (Windows PowerShell; stolen token),media_player.living_room,idle,user:resident_b,real Google speaker (Living Room) on; fix action afterwards if HA shows another state
+case04_intrusion,8,,Proma (attacker),resident_b,REST API (Windows PowerShell; stolen token),(recorder),disable,manual,defense evasion: recorder.disable
+case04_intrusion,9,,Proma (attacker),resident_b,REST API (Windows PowerShell; stolen token),input_boolean.garage_door,on,no record,open the garage while the recorder is off
+case04_intrusion,10,,Proma (attacker),resident_b,REST API (Windows PowerShell; stolen token),(recorder),enable,manual,recorder.enable
+case04_intrusion,11,,Proma (at the TV),,physical Roku remote (power button),media_player.living_room_living_room_roku_tv,off,unattributed,"""the device itself"": press power on the real remote; if step 6 was skipped the TV turns on instead, so fix action afterwards"
+case04_intrusion,12,,Proma (resident),resident_b,dashboard (phone Chrome),input_boolean.front_door_lock,on,user:resident_b,resident_b finds the door unlocked and locks it
+case04_intrusion,13,,Proma (resident),resident_b,dashboard (phone Chrome),input_boolean.garage_door,off,user:resident_b,resident_b finds the garage open and closes it

@@ -117,6 +117,87 @@ times), garage door steps reported as *not recorded* (excluded in
 `configuration.yaml`), states restored at startup labelled unattributed, and the
 other steps attributed as usual.
 
+## Scenario 4: intrusion with a stolen token (case04_intrusion)
+
+An attack run on the real devices, laid out along the attack lifecycle. resident_b
+once made a long-lived access token for a script. An attacker steals it and drives
+the house through the REST API from a different machine (the Windows PC).
+resident_b's normal use is on their phone.
+
+| Lifecycle stage | Steps |
+|---|---|
+| Credential access | the long-lived token for resident_b (setup 3) |
+| Discovery | 3: `GET /api/states` |
+| Actions on objectives | 4–7: unlock the door, real Roku TV and Google speaker on |
+| Defense evasion | 8–10: `recorder.disable`, open the garage, `recorder.enable` |
+| Noise / the device itself | 11: power button on the real Roku remote |
+| Discovery by the household | 12–13: resident_b locks the door and closes the garage from the phone |
+
+**What the records can and can't show.** The REST calls carry resident_b's user
+ID, so the recorder will give them to resident_b, as with a shared login. The
+auth file won't separate them either: Home Assistant does not update the last-used
+time or IP of a long-lived token (see `sessions.py`). The only thing that tells
+the attacker (Windows PC) apart from resident_b (phone) is the network, so this run
+also takes a packet capture on Kali.
+
+**Setup (not scored):**
+1. Checklist in `docs\setup-home-assistant.md` section 2 (clock difference, Windows
+   sleep set to Never). Turn the Roku TV and the Living Room speaker off.
+2. As `analyst`: front door **on** (locked), light **off**, garage **off**,
+   thermostat **68**. Arrival Light enabled, Night Lock disabled.
+3. Windows private window, log in as `resident_b`: Profile → Security →
+   *Long-lived access tokens* → Create, name it `backup-script`, copy the token.
+   Leave this window open (the token is shown only once), then log out.
+4. Phone Chrome: log out of resident_a, log in as `resident_b`.
+5. Kali, second terminal tab: start the capture and leave it running:
+   ```bash
+   sudo tcpdump -i any -s 0 -w /home/kali/case04_capture.pcap 'tcp port 8123'
+   ```
+6. Windows, a second PowerShell window (the attacker), with the token on the clipboard:
+   ```powershell
+   $HA = "http://192.168.1.231:8123"
+   $H = @{ Authorization = "Bearer $((Get-Clipboard).Trim())" }
+   function Send-HA($svc, $ent) {
+       $body = if ($ent) { @{ entity_id = $ent } | ConvertTo-Json } else { "{}" }
+       Invoke-RestMethod -Method Post "$HA/api/services/$svc" -Headers $H -ContentType "application/json" -Body $body | Out-Null
+       "ok $(Get-Date -Format HH:mm:ss.fff)"
+   }
+   ```
+
+**Steps** (already in `case04_intrusion_ground_truth.csv`):
+
+| # | Who / where | Action |
+|---|---|---|
+| 1 | resident_b, phone | Living room light on |
+| 2 | resident_b, phone | Living room light off |
+| 3 | attacker, PowerShell | `(Invoke-RestMethod "$HA/api/states" -Headers $H).entity_id \| Select-Object -First 15` |
+| 4 | attacker | `Send-HA input_boolean/turn_off input_boolean.front_door_lock` |
+| 5 | Arrival Light | Light on (automatic) |
+| 6 | attacker | `Send-HA media_player/turn_on media_player.living_room_living_room_roku_tv` |
+| 7 | attacker | `Send-HA media_player/turn_on media_player.living_room` |
+| 8 | attacker | `Send-HA recorder/disable` |
+| 9 | attacker | `Send-HA input_boolean/turn_on input_boolean.garage_door` |
+| 10 | attacker | `Send-HA recorder/enable` |
+| 11 | Proma at the TV | Power button on the Roku remote |
+| 12 | resident_b, phone | Front door on (lock) |
+| 13 | resident_b, phone | Garage door off |
+
+If step 8 is refused (401: recorder services may be admin-only), type the error as
+the step note, skip step 10, and step 9 then becomes a normal recorded action
+(`user:resident_b`). That is a finding too.
+
+**After the run:** stop the capture with Ctrl+C, then acquire as usual, plus
+`case04_capture.pcap` into the case folder and `source_hashes.txt`. The capture
+holds the token in clear text, so after acquisition delete the `backup-script`
+token (resident_b → Security) and note it in `notes.md`.
+
+**Expect:** steps 4, 6, 7 attributed to resident_b (high), step 5 to Arrival Light,
+step 3 and 9 leave no state rows, step 11 unattributed (low). Unknown in advance:
+whether the `recorder.disable` call itself is stored, whether `timeline.py` notices
+the silent stretch, and whether `tamper.py` flags the garage's broken state chain
+after recording resumes. The capture should show steps 3–10 coming from the PC's IP
+and steps 1, 2, 12, 13 from the phone's IP.
+
 ## Analysis commands for case02 / case03
 
 ```powershell
