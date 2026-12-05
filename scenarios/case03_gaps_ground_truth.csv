@@ -1,10 +1,10 @@
 case_id,step,local_time,actual_person,logged_in_account,method,entity_id,action,expected_label,notes
-case03_gaps,1,,Proma,resident_a,dashboard (Windows browser),input_boolean.front_door_lock,off,user:resident_a,unlock door (recorded control)
-case03_gaps,2,,(automation),,automation,input_boolean.living_room_light,on,automation:Arrival Light,triggered by step 1
-case03_gaps,3,,Proma,resident_a,dashboard (Windows browser),input_boolean.garage_door,on,not recorded,garage is excluded from the recorder
-case03_gaps,4,,Proma,resident_b,dashboard (Windows private window),input_boolean.garage_door,off,not recorded,garage is excluded from the recorder
-case03_gaps,5,,Proma,analyst,Kali terminal,(recorder),stop,gap:start,press Enter when sudo docker stop -t 120 homeassistant returns
-case03_gaps,6,,Proma,analyst,Kali terminal,(recorder),start,gap:end,about 10 min later; press Enter when sudo docker start homeassistant returns
-case03_gaps,7,,Proma,resident_b,dashboard (Windows private window),input_number.thermostat_setpoint,66,user:resident_b,wait until the dashboard loads again after the restart
-case03_gaps,8,,Proma,resident_a,dashboard (Windows browser),input_boolean.garage_door,on,not recorded,garage is excluded from the recorder
-case03_gaps,9,,Proma,resident_a,dashboard (Windows browser),input_boolean.living_room_light,off,user:resident_a,turn light off (recorded control)
+case03_gaps,1,2026-12-04 13:26:24.012,Proma,resident_a,dashboard (Windows browser),input_boolean.front_door_lock,off,user:resident_a,unlock door (recorded control); Enter pressed late (DB record 13:26:07 HA clock)
+case03_gaps,2,2026-12-04 13:26:24.012,(automation),,automation,input_boolean.living_room_light,on,automation:Arrival Light,triggered by step 1
+case03_gaps,3,2026-12-04 13:37:27.567,Proma,resident_a,dashboard (Windows browser),input_boolean.garage_door,on,not recorded,garage is excluded from the recorder
+case03_gaps,4,2026-12-04 13:39:18.535,Proma,resident_b,dashboard (Windows private window),input_boolean.garage_door,off,not recorded,garage is excluded from the recorder
+case03_gaps,5,2026-12-04 13:42:04.206,Proma,analyst,Kali terminal,(recorder),stop,gap:start,press Enter when sudo docker stop -t 120 homeassistant returns
+case03_gaps,6,2026-12-04 13:52:39.361,Proma,analyst,Kali terminal,(recorder),start,gap:end,about 10 min later; press Enter when sudo docker start homeassistant returns
+case03_gaps,7,2026-12-04 13:54:47.093,Proma,resident_b,dashboard (Windows private window),input_number.thermostat_setpoint,66,user:resident_b,wait until the dashboard loads again after the restart; Enter pressed late (DB record 13:54:29 HA clock). Unplanned: resident_b moved it 66 → 67 at 13:54:57
+case03_gaps,8,2026-12-04 13:55:19.741,Proma,resident_a,dashboard (Windows browser),input_boolean.garage_door,on,not recorded,garage is excluded from the recorder
+case03_gaps,9,2026-12-04 14:08:01.305,Proma,resident_a,dashboard (Windows browser),input_boolean.living_room_light,off,user:resident_a,turn light off (recorded control)
