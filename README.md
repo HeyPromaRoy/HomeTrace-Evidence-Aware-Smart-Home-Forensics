@@ -1,7 +1,6 @@
 # HomeTrace - Evidence-Aware Smart-Home Forensics
 
-**Phase 1:** Cyber Attack Lifecycle term project (due **Dec 11, 2026**)
-**Phase 2:** EE G9701 capstone (Spring 2027), supervised by Prof. Soryal
+Cyber Attack Lifecycle term project, Fall 2026.
 
 HomeTrace reconstructs what happened in a smart home from Home Assistant's
 recorder database. For every event it says what the evidence **shows**,
@@ -14,9 +13,8 @@ what can only be **inferred**, and what remains **unknown**.
 ```
 D:\Capstone
 ├── README.md                  ← this file
-├── requirements.txt           ← none needed for Phase 1 (Python stdlib only)
+├── requirements.txt           ← none needed (Python stdlib only)
 ├── docs\
-│   ├── plan.md                ← 3-week schedule and scope
 │   ├── setup-home-assistant.md← the Kali VM testbed: HA container, accounts, helpers, automations
 │   └── evidence-handling.md   ← how to stop HA, copy, transfer and hash the evidence
 ├── hometrace\                 ← the tool
@@ -25,7 +23,8 @@ D:\Capstone
 │   ├── timeline.py            ← parser, attribution + confidence, gap detection, report
 │   ├── score.py               ← compares a timeline with the ground truth
 │   ├── sessions.py            ← login sessions (.storage/auth) and failed logins (log)
-│   └── tamper.py              ← consistency checks for edited/deleted records
+│   ├── tamper.py              ← consistency checks for edited/deleted records
+│   └── pcap_match.py          ← ties each REST API call in a capture to its source IP
 ├── scenarios\
 │   ├── README.md              ← what each scenario tests, step by step
 │   ├── log_steps.py           ← stamps step times into a ground-truth sheet during a run
