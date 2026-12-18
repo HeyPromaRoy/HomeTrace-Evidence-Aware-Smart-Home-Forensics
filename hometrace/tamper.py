@@ -148,7 +148,6 @@ def check(con) -> Report:
     by_id = {s["state_id"]: s for s in states}
     ent = lambda s: meta.get(s["metadata_id"], f"metadata_id={s['metadata_id']}")
 
-    # ---- state chain ----
     missing, other, later, lc = [], [], [], []
     pointed = Counter(s["old_state_id"] for s in states if s["old_state_id"] is not None)
     for s in states:
@@ -192,7 +191,6 @@ def check(con) -> Report:
                 "same but the row is marked as a change. Home Assistant sets them together, so the "
                 "value or a time was edited.", lc)
 
-    # ---- time order ----
     back, mx, mx_id = [], 0.0, None
     for s in states:
         t = s["last_updated_ts"]
@@ -226,7 +224,6 @@ def check(con) -> Report:
         rep.add("FLAG", "time order", f"Events more than {EVENT_BACKWARDS_S:.0f} s earlier than an "
                 "event written before them.", back)
 
-    # ---- context time ----
     bad = []
     for s in states:
         ct = ulid_time(s["context_id_bin"])
@@ -248,7 +245,6 @@ def check(con) -> Report:
         rep.add("FLAG", "context time", "A context ID holds the time it was created. These records' "
                 "times don't fit their context, so the record time was most likely edited.", bad)
 
-    # ---- user context ----
     ev_ctx: dict[bytes, list[dict]] = {}
     for e in events:
         if e["context_id_bin"]:

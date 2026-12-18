@@ -33,9 +33,6 @@ from dataclasses import dataclass, asdict, field
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
-# --------------------------------------------------------------------------
-# Database access
-# --------------------------------------------------------------------------
 
 def open_readonly(db_path: Path) -> sqlite3.Connection:
     """Copy the DB (+ WAL/SHM) to a temp folder and open the copy read-only."""
@@ -63,10 +60,6 @@ def has_table(con: sqlite3.Connection, table: str) -> bool:
     return con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
                        (table,)).fetchone() is not None
 
-
-# --------------------------------------------------------------------------
-# Decoding helpers
-# --------------------------------------------------------------------------
 
 _CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
 
@@ -120,10 +113,6 @@ def _txt(r, key):
         return None
     return v or None
 
-
-# --------------------------------------------------------------------------
-# Supporting evidence files
-# --------------------------------------------------------------------------
 
 def load_users(auth: Path | None, person: Path | None) -> dict[str, str]:
     users: dict[str, str] = {}
@@ -225,10 +214,6 @@ def sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-# --------------------------------------------------------------------------
-# Model
-# --------------------------------------------------------------------------
-
 @dataclass
 class Row:
     time_utc: str
@@ -300,10 +285,6 @@ class Filters:
         return out
 
 
-# --------------------------------------------------------------------------
-# Analysis
-# --------------------------------------------------------------------------
-
 AUTOMATION_EVENTS = {"automation_triggered": "automation", "script_started": "script"}
 
 
@@ -325,7 +306,6 @@ def analyse(con, users: dict[str, str], registry: Registry, tz, gap_seconds: int
             return "", ""
         return dt.isoformat(timespec="milliseconds"), dt.astimezone(tz).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3]
 
-    # ---- events: automation contexts and context→user map ----
     ecols = columns(con, "events")
     read_ectx = context_cols(ecols)
     type_join = ("LEFT JOIN event_types et ON et.event_type_id = e.event_type_id"
@@ -360,7 +340,6 @@ def analyse(con, users: dict[str, str], registry: Registry, tz, gap_seconds: int
             name = d.get("name") or d.get("entity_id") or kind
             automation_ctx[cid] = (kind, f"{name} [{d.get('entity_id', '')}]".replace(" []", ""), e["event_id"])
 
-    # ---- states ----
     scols = columns(con, "states")
     read_sctx = context_cols(scols)
     meta_join = ("LEFT JOIN states_meta sm ON sm.metadata_id = s.metadata_id"
@@ -386,7 +365,6 @@ def analyse(con, users: dict[str, str], registry: Registry, tz, gap_seconds: int
         if cid and pid:
             ctx_parent.setdefault(cid, pid)
 
-    # ---- recorder runs (for restart detection and gaps) ----
     runs = []
     bad_close: set[int] = set()
     if has_table(con, "recorder_runs"):
@@ -486,7 +464,6 @@ def analyse(con, users: dict[str, str], registry: Registry, tz, gap_seconds: int
         res.rows.append(Row(t_utc, t_local, ent, change, label, actor, conf, basis, expl,
                             f"states.state_id={s['state_id']}", cid or "", pid or "", uid or ""))
 
-    # ---- findings: recorder gaps ----
     for i, (rid, st, en) in enumerate(runs):
         nxt = runs[i + 1] if i + 1 < len(runs) else None
         if rid in bad_close and flt.overlaps(st, en):
@@ -521,7 +498,6 @@ def analyse(con, users: dict[str, str], registry: Registry, tz, gap_seconds: int
                 "Home Assistant was running, or the shutdown was not written before the copy.",
                 fmt(st)[0], "", f"recorder_runs.run_id={rid}"))
 
-    # ---- findings: entities with no records ----
     known_to_recorder: set[str] = set()
     if has_table(con, "states_meta"):
         for r in con.execute("SELECT entity_id FROM states_meta"):
@@ -554,7 +530,6 @@ def analyse(con, users: dict[str, str], registry: Registry, tz, gap_seconds: int
             source="core.entity_registry"))
         res.disabled_entities = disabled
 
-    # ---- findings: recorder include/exclude settings in configuration.yaml ----
     if rec_filters:
         ex = rec_filters.get("exclude", {})
         candidates = set(ex.get("entities", [])) | registry.entities | seen_entities
@@ -588,7 +563,6 @@ def analyse(con, users: dict[str, str], registry: Registry, tz, gap_seconds: int
             "They show the setting at acquisition time; an earlier or later setting can differ.",
             source="configuration.yaml"))
 
-    # ---- findings: shared accounts (same account, multiple behaviours) ----
     per_user: dict[str, int] = {}
     for r in res.rows:
         if r.label == "user":
@@ -600,10 +574,6 @@ def analyse(con, users: dict[str, str], registry: Registry, tz, gap_seconds: int
             "records cannot distinguish which person performed each action."))
     return res
 
-
-# --------------------------------------------------------------------------
-# Output
-# --------------------------------------------------------------------------
 
 def write_outputs(res: Result, out: Path, db: Path, db_hash: str, tzname: str):
     out.mkdir(parents=True, exist_ok=True)

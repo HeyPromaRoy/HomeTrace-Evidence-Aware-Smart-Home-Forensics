@@ -1,7 +1,7 @@
 """Print the tables, columns and row counts of a Home Assistant recorder DB.
 
-Opens the database read-only. Run this first on any new evidence so you know
-which schema version and columns you are dealing with.
+Opens the database read-only. Shows which schema version and columns a new
+piece of evidence uses.
 
 Usage:
     python inspect_schema.py <path\\to\\home-assistant_v2.db>

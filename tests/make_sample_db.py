@@ -1,8 +1,8 @@
 """Build a fake Home Assistant recorder database for testing HomeTrace.
 
 The tables and columns follow the current recorder layout (states_meta,
-event_types, event_data, binary context IDs). It is NOT real evidence; use it
-only to check that the tool runs. Always run inspect_schema.py on a real DB too.
+event_types, event_data, binary context IDs). Not real evidence: it only checks
+that the tool runs.
 
 Also writes fake .storage files next to the DB: auth, person, core.entity_registry.
 
