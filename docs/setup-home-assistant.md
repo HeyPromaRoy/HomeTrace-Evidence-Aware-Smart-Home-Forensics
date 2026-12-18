@@ -1,8 +1,8 @@
 # Home Assistant testbed (Kali VM, Docker)
 
 Setup: Windows 11 host → Oracle VirtualBox → **Kali Linux VM** → Home Assistant
-**Container** (official Docker image). This page describes the testbed as it runs
-for Phase 1 and how to rebuild it if needed.
+**Container** (official Docker image). This page describes the testbed as it ran
+for all five cases and how to rebuild it if needed.
 
 | | |
 |---|---|
@@ -11,8 +11,9 @@ for Phase 1 and how to rebuild it if needed.
 | Linux user | `kali` |
 | HA container | `homeassistant`, image `ghcr.io/home-assistant/home-assistant:stable` = **2026.11.3** |
 | Config folder | `/home/kali/homeassistant/config` (mounted as `/config`) |
-| Shared folder | VirtualBox machine folder `evidence` → `D:\Capstone\evidence` |
+| Shared folder | VirtualBox machine folder `evidence` → the repo's `evidence\` folder on Windows |
 | Time zone | America/New_York |
+| Recorder | `purge_keep_days: 60` in `configuration.yaml` (default is 10), so older cases stay in the DB |
 
 **Do not update the VM** (`apt upgrade`, a new Kali release, etc.). An update broke the
 previous VM. Also don't pull a new HA image mid-project: every case should be
@@ -42,8 +43,9 @@ has changed. Check it with `ip -4 addr show eth0`.
 ## 2. Before every scenario
 
 1. Start the VM, then `sudo docker start homeassistant`.
-2. Compare clocks: run `date` on Kali and look at the Windows clock. Write the
-   difference in the case notes (case01: Kali was 3.6 s behind).
+2. Compare clocks: compare the `Date` header of a response from HA (or `date` on
+   Kali) with the Windows clock. Write the difference in the case notes. Kali ran
+   2–4.5 s behind Windows in every case; `score.py --clock-offset` corrects for it.
 3. Windows sleep set to **Never**.
 4. Check that the helpers and automations are in the expected starting state
    (see `scenarios\README.md`).
@@ -89,12 +91,17 @@ Settings → Devices & services → **Helpers** → Create helper:
 |---|---|---|---|
 | Front door lock | Toggle | `input_boolean.front_door_lock` | on = locked |
 | Living Room Light | Toggle | `input_boolean.living_room_light` | |
-| Garage Door | Toggle | `input_boolean.garage_door` | used in Scenarios 2 and 3 |
+| Garage Door | Toggle | `input_boolean.garage_door` | used in Scenarios 2, 3 and 4 |
 | Thermostat Setpoint | Number | `input_number.thermostat_setpoint` | 60–80, step 1, input field, unit °F, **no device class** |
 
 These are simulated, not linked to real devices or Google. Leave the device class
 empty on the thermostat: the temperature class can convert units, and then the
 stored value no longer matches the ground truth.
+
+Give each helper an **area**. The Home Assistant 2026.11 home dashboard shows
+non-admin users their devices by area only, so helpers without one are hidden
+from resident_a and resident_b (except through search). That is why three
+Scenario 2 steps could not be done.
 
 ## 6. Automations
 
@@ -167,7 +174,10 @@ Added for the baseline (case00). They add real-world noise to the timeline. Use
 case01 was run by a script through the HA REST API from Windows, with one
 long-lived access token per account (Profile → Security → Long-lived access
 tokens). Each request carries that account's user ID, exactly like a dashboard
-click, and the script records exact times and contexts. If you do this:
+click, and the script records exact times and contexts. The case04 attacker used
+the same API with a stolen token. Home Assistant never updates a long-lived
+token's last-used time or IP, so its use can't be dated from `.storage/auth`. If
+you do this:
 
 - keep the tokens in `.local\` (never in git), one per account, and never paste them
   into chats or screenshots

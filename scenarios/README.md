@@ -17,21 +17,25 @@ Before every run, do the checklist in `docs\setup-home-assistant.md` section 2
 steps so they don't blur together. After the run, acquire as in
 `docs\evidence-handling.md`.
 
-## Scenario 1: normal household (case01_normal). Done Nov 27, 8/8
+## Scenario 1: normal household (case01_normal)
 
 - `resident_a` unlocks the door → *Arrival Light* turns on the light
 - `resident_b` changes the thermostat setpoint
 - *Night Lock* automation locks the door
 - Actions as `analyst`
 
-Run through the REST API with one token per account. Scored 8/8 correct.
+**Result (Nov 27):** run through the REST API with one token per account. 8/8
+correct at 10 s tolerance, all high confidence; the Arrival Light change traces
+back to resident_a's unlock. Saving the automations beforehand made each
+automation entity go unavailable and back with no user ID, so admin config
+changes don't show as user actions.
 
 ## Scenario 2: shared account (case02_shared)
 
 Two household members share the `resident_a` login. Proma plays both roles:
 Person 1 on the PC browser, Person 2 on the phone. The database only sees the
 account and the login session, never who holds the device, so one person on two
-devices gives the same records as two people. Say so in the report. HomeTrace should give every action to `resident_a`, and should not
+devices gives the same records as two people. HomeTrace should give every action to `resident_a`, and should not
 be able to say which person or device did which. That limitation is the main
 finding. The session data in `.storage/auth` shows how far it can be narrowed.
 
@@ -66,6 +70,15 @@ to Arrival Light, step 8 to `resident_b`. `sessions.py` shows two `resident_a`
 sessions (PC browser, phone browser) with different IPs, and marks the six
 `resident_a` actions as *ambiguous*.
 
+**Result (Dec 4):** steps 2, 4 and 6 could not be done (the 2026.11 dashboard
+hid the helpers from non-admins, see `docs\setup-home-assistant.md` section 5),
+and about 11 unplanned taps happened while looking for the controls. 5/5
+performed steps correct at 60 s (3/5 at 10 s, Enter pressed late). Every
+resident_a change, planned or not, went to resident_a; the two sessions (.224 PC,
+.232 phone) prove two devices but not which one made each change. One accidental
+tap switched Arrival Light off: a non-admin can quietly disable a security
+automation, and the recorder keeps who did it.
+
 ## Scenario 3: incomplete logs (case03_gaps)
 
 Two kinds of gap together: an entity excluded from the recorder, and ~10 min of
@@ -78,7 +91,7 @@ recorder downtime.
    sudo cp -p configuration.yaml configuration.yaml.before-case03
    sudo nano configuration.yaml
    ```
-   Change the `recorder:` block to:
+   Add the `exclude:` lines to the existing `recorder:` block:
    ```yaml
    recorder:
      purge_keep_days: 60
@@ -117,6 +130,13 @@ times), garage door steps reported as *not recorded* (excluded in
 `configuration.yaml`), states restored at startup labelled unattributed, and the
 other steps attributed as usual.
 
+**Result (Dec 4):** 9/9 correct at 60 s (6/9 at 10 s). The gap was found at
+13:41:50–13:52:30, 10 s and 5 s from the logged stop and start. The three garage
+actions left no rows at all; HomeTrace can only report the entity as excluded,
+with its last record. The 606-minute gap earlier that day is the planned
+overnight stop between setup and the run. An unplanned resident_b thermostat
+change (66 → 67) was found and attributed.
+
 ## Scenario 4: intrusion with a stolen token (case04_intrusion)
 
 An attack run on the real devices, laid out along the attack lifecycle. resident_b
@@ -131,7 +151,10 @@ resident_b's normal use is on their phone.
 | Actions on objectives | 4–7: unlock the door, real Roku TV and Google speaker on |
 | Defense evasion | 8–10: `recorder.disable`, open the garage, `recorder.enable` |
 | Noise / the device itself | 11: power button on the real Roku remote |
-| Discovery by the household | 12–13: resident_b locks the door and closes the garage from the phone |
+| Detection and response | 12–13: resident_b locks the door and closes the garage from the phone |
+
+The stage names follow the MITRE ATT&CK tactics, with "actions on objectives"
+from the intrusion kill chain.
 
 **What the records can and can't show.** The REST calls carry resident_b's user
 ID, so the recorder will give them to resident_b, as with a shared login. The
@@ -198,7 +221,28 @@ the silent stretch, and whether `tamper.py` flags the garage's broken state chai
 after recording resumes. The capture should show steps 3–10 coming from the PC's IP
 and steps 1, 2, 12, 13 from the phone's IP.
 
-## Analysis commands for case02 / case03
+**Result (Dec 7):** 7/7 scored steps correct (`--clock-offset 0 --tolerance 15`,
+since the step logger fell up to 5 min behind and the sheet times were reconciled
+to the recorder and the capture). Five steps produced no scored record (step 2
+tap didn't register, step 5 light already on, step 7 speaker already idle, steps
+9 and 10 below); step 8 was checked by hand.
+
+- `recorder.disable` was refused with 401 (resident_b is not an admin), so
+  recording never stopped. The attempt still left a `call_service` event and a
+  failed-request line from 192.168.1.224 in `home-assistant.log`.
+- Step 9 printed `ok` in PowerShell but never reached HA: the capture has no
+  such request. Step 10 was skipped. The garage changes at 21:54 are resident_b
+  on the phone (step 13).
+- All six user actions are attributed to resident_b, two of them from the
+  attacker. Only `pcap_match.py` separates the PC (5 requests, the last one the
+  401) from the phone.
+- `backup-script` in `auth` shows last-used equal to created and no IP. The
+  physical remote's power-off is unattributed, which is correct.
+
+Admin-token recorder disabling, and a change made while the recorder is off,
+could not be tested here and are future work.
+
+## Analysis commands
 
 ```powershell
 $C = "case02_shared"
@@ -208,8 +252,18 @@ python hometrace\timeline.py evidence\$C\home-assistant_v2.db `
     --registry evidence\$C\core.entity_registry --config evidence\$C\configuration.yaml `
     --since "<first step - 1 min>" --until "<last step + 1 min>" --out output\$C
 python hometrace\score.py output\$C\timeline.csv scenarios\${C}_ground_truth.csv `
-    --clock-offset <Kali behind Windows, s> --out output\$C\score.csv
+    --clock-offset <Kali behind Windows, s> --tolerance <s> --out output\$C\score.csv
 python hometrace\sessions.py --auth evidence\$C\auth --person evidence\$C\person `
     --log evidence\$C\home-assistant.log --timeline output\$C\timeline.csv --out output\$C\sessions
 python hometrace\tamper.py evidence\$C\home-assistant_v2.db --out output\$C\tamper.json
+# case04 only
+python hometrace\pcap_match.py evidence\$C\case04_capture.pcap --port 8123 `
+    --label 192.168.1.224=attacker-PC --label 192.168.1.232=resident-phone --out output\$C\pcap_calls.csv
 ```
+
+| Case | Clock offset | Tolerance |
+|---|---|---|
+| case01 | none (3.6 s absorbed by tolerance) | 10 s |
+| case02 | 3 s | 60 s |
+| case03 | 3.5 s | 60 s |
+| case04 | 0 s (sheet reconciled) | 15 s |

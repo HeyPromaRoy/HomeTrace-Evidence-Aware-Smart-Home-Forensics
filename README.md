@@ -3,15 +3,42 @@
 Cyber Attack Lifecycle term project, Fall 2026.
 
 HomeTrace reconstructs what happened in a smart home from Home Assistant's
-recorder database. For every event it says what the evidence **shows**,
-what can only be **inferred**, and what remains **unknown**.
+recorder database. For every state change it gives a label (**user**,
+**automation**, **triggered** or **unattributed**), a confidence level and the
+database row behind it. It also reports what the evidence cannot show:
+recorder downtime, entities excluded from logging, silent stretches before a
+crash, and signs of tampering.
+
+## Results
+
+Testbed: Home Assistant 2026.11.3 in Docker on a Kali Linux VM, with simulated
+helpers, real devices (Roku TV, Google Cast speakers, phone, router) and three
+accounts. Evidence was hashed on the VM and again on Windows for every case.
+
+| Case | What it tests | Score |
+|---|---|---|
+| case00_baseline | Real devices only | not scored (a crash hid 3 h 18 min of lost coverage) |
+| case01_normal | Two residents, analyst, two automations | 8/8 |
+| case02_shared | One login used on two devices | 5/5 (3 steps not performed) |
+| case03_gaps | Recorder downtime and an excluded entity | 9/9 |
+| case04_intrusion | Stolen long-lived token, along the attack lifecycle | 7/7 |
+
+29 of 29 scored steps correct. The tamper test on edited copies of case01
+caught 9 of 12 kinds of edit, warned on one more, and raised no false alarm on
+the clean copy.
+
+The limits matter more than the score. The recorder names the **account**
+behind an action, never the person or the device: in case04 the attacker and
+the real resident looked identical in the database, and only a packet capture
+(`pcap_match.py`) told them apart. Reads leave no rows, and anything that
+happens during downtime or on an excluded entity leaves no trace at all.
 
 ---
 
 ## Folder layout
 
 ```
-D:\Capstone
+HomeTrace-Evidence-Aware-Smart-Home-Forensics\
 ├── README.md                  ← this file
 ├── requirements.txt           ← none needed (Python stdlib only)
 ├── docs\
@@ -41,10 +68,9 @@ D:\Capstone
 ## Quick start (Windows, PowerShell)
 
 Python 3.10+ is the only requirement (plus `pip install tzdata` on Windows for local times).
+Run everything from the repo folder.
 
 ```powershell
-cd D:\Capstone
-
 # 1. Test the tool on a sample database (no Home Assistant needed)
 python tests\make_sample_db.py evidence\sample\home-assistant_v2.db
 python hometrace\hash_evidence.py create evidence\sample
@@ -75,10 +101,18 @@ python hometrace\sessions.py --auth evidence\case01_normal\auth `
 python hometrace\tamper.py evidence\case01_normal\home-assistant_v2.db --out output\case01_normal\tamper.json
 python tests\tamper_test.py evidence\case01_normal\home-assistant_v2.db `
     scenarios\case01_normal_ground_truth.csv tests\tamper
+
+# 6. API calls and their source IPs from a packet capture (case04)
+python hometrace\pcap_match.py evidence\case04_intrusion\case04_capture.pcap --port 8123 `
+    --label 192.168.1.224=attacker-PC --label 192.168.1.232=resident-phone `
+    --out output\case04_intrusion\pcap_calls.csv
 ```
 
 `score.py` grades each ground-truth step as correct, misattributed, unknown or
-missed. Use `--clock-offset` if the VM clock differs from the PC clock.
+missed; steps planned but not carried out are listed as not performed. Use
+`--clock-offset` if the VM clock differs from the PC clock and `--tolerance`
+for manual runs where steps were stamped late. The settings used for each case
+are in its `notes.md`.
 
 Open `output\<case>\report.html` in a browser. `timeline.csv` has the same rows
 for analysis in Excel.
