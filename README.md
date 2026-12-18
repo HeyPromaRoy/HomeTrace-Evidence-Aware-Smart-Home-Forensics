@@ -1,4 +1,4 @@
-# HomeTrace — Evidence-Aware Smart-Home Forensics
+# HomeTrace - Evidence-Aware Smart-Home Forensics
 
 **Phase 1:** Cyber Attack Lifecycle term project (due **Dec 11, 2026**)
 **Phase 2:** EE G9701 capstone (Spring 2027), supervised by Prof. Soryal
